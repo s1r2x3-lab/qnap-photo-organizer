@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax & unit tests
+        run: |
+          sh -n organize_photos.sh
+          python3 -m py_compile photo_organizer.py tests/test_photo_organizer.py
+          python3 -m unittest discover -s tests -v
