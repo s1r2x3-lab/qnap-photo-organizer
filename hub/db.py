@@ -49,6 +49,15 @@ class HubDB:
             self._local.conn = conn
         return conn
 
+    def close(self) -> None:
+        """關閉目前執行緒的 SQLite 連線（方便跨平台測試清理與優雅關閉）。"""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            finally:
+                self._local.conn = None
+
     def _init_schema(self) -> None:
         with self._write_lock:
             c = self._conn()
@@ -194,6 +203,35 @@ class HubDB:
             )
             c.commit()
 
+    def batch_set_favorite(self, media_ids: list[int], value: int) -> int:
+        clean_ids = [int(i) for i in media_ids if int(i) > 0]
+        if not clean_ids:
+            return 0
+        val = 1 if value else 0
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._write_lock:
+            c = self._conn()
+            cur = c.execute(
+                f"UPDATE media SET favorite=? WHERE trashed=0 AND id IN ({placeholders})",
+                (val, *clean_ids),
+            )
+            c.commit()
+            return int(cur.rowcount or 0)
+
+    def delete_media(self, media_id: int) -> bool:
+        """永久移除資料庫紀錄（僅應於確認檔案已自待刪暫存區刪除後呼叫）。"""
+        with self._write_lock:
+            c = self._conn()
+            cur = c.execute("DELETE FROM media WHERE id=?", (media_id,))
+            c.commit()
+            return bool(cur.rowcount)
+
+    def get_all_trashed(self) -> list[dict[str, Any]]:
+        rows = self._conn().execute(
+            "SELECT * FROM media WHERE trashed=1 ORDER BY id DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def get_summary_stats(self) -> dict[str, Any]:
         c = self._conn()
         row = c.execute(
@@ -239,6 +277,10 @@ class HubDB:
         ).fetchall()
         return [{"ym": r["exif_ym"], "count": r["c"]} for r in rows]
 
+    @staticmethod
+    def _escape_like(term: str) -> str:
+        return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
     def query_media(
         self,
         *,
@@ -247,19 +289,81 @@ class HubDB:
         ym: str = "",
         category: str = "",
         media_kind: str = "",
+        q: str = "",
+        month: int = 0,
+        day: int = 0,
+        shuffle: bool = False,
         limit: int = 30,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         c = self._conn()
         limit = max(1, min(limit, 100))
         offset = max(0, offset)
+        q_tokens = [tok for tok in q.strip().split() if tok][:6]
+
+        def _append_search(where_list: list[str], param_list: list[Any]) -> None:
+            for tok in q_tokens:
+                pat = f"%{self._escape_like(tok)}%"
+                where_list.append(
+                    "(rel_path LIKE ? ESCAPE '\\' OR camera_model LIKE ? ESCAPE '\\' OR exif_ym LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')"
+                )
+                param_list.extend([pat, pat, pat, pat])
 
         if mode == "trashed":
-            total = int(c.execute("SELECT COUNT(*) FROM media WHERE trashed=1").fetchone()[0])
+            where_t = ["trashed=1"]
+            params_t: list[Any] = []
+            _append_search(where_t, params_t)
+            ws_t = " AND ".join(where_t)
+            total = int(c.execute(f"SELECT COUNT(*) FROM media WHERE {ws_t}", params_t).fetchone()[0])
             rows = c.execute(
-                "SELECT * FROM media WHERE trashed=1 ORDER BY id DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                f"SELECT * FROM media WHERE {ws_t} ORDER BY id DESC LIMIT ? OFFSET ?",
+                (*params_t, limit, offset),
             ).fetchall()
+            return [dict(r) for r in rows], total
+
+        if mode == "onthisday":
+            from datetime import datetime
+            now = datetime.now()
+            mm = month if 1 <= month <= 12 else now.month
+            dd = day if 1 <= day <= 31 else now.day
+            mm_s = f"{mm:02d}"
+            dd_s = f"{dd:02d}"
+            where_o = ["trashed=0", "exif_ym LIKE ?"]
+            params_o: list[Any] = [f"%-{mm_s}"]
+            if media_kind in ("photo", "video", "raw"):
+                where_o.append("media_kind=?")
+                params_o.append(media_kind)
+            _append_search(where_o, params_o)
+            ws_o = " AND ".join(where_o)
+            total = int(c.execute(f"SELECT COUNT(*) FROM media WHERE {ws_o}", params_o).fetchone()[0])
+            if total == 0:
+                return [], 0
+            # 若檔名包含精確月日（如 IMG_20250102 / 2025-01-02 / 2025_01_02），優先排在最前方
+            exact_p1 = f"%{mm_s}{dd_s}%"
+            exact_p2 = f"%-{mm_s}-{dd_s}%"
+            exact_p3 = f"%_{mm_s}_{dd_s}%"
+            if shuffle:
+                rows = c.execute(
+                    f"""
+                    SELECT *,
+                      CASE WHEN (rel_path LIKE ? OR rel_path LIKE ? OR rel_path LIKE ?) THEN 1 ELSE 0 END AS exact_day
+                    FROM media WHERE {ws_o}
+                    ORDER BY exact_day DESC, RANDOM()
+                    LIMIT ?
+                    """,
+                    (exact_p1, exact_p2, exact_p3, *params_o, limit),
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    f"""
+                    SELECT *,
+                      CASE WHEN (rel_path LIKE ? OR rel_path LIKE ? OR rel_path LIKE ?) THEN 1 ELSE 0 END AS exact_day
+                    FROM media WHERE {ws_o}
+                    ORDER BY exact_day DESC, exif_ym DESC, id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (exact_p1, exact_p2, exact_p3, *params_o, limit, offset),
+                ).fetchall()
             return [dict(r) for r in rows], total
 
         where = ["trashed=0"]
@@ -268,7 +372,7 @@ class HubDB:
             where.append("favorite=1")
         elif mode == "videos":
             where.append("media_kind='video'")
-        elif mode == "recent":
+        elif mode in ("recent", "search"):
             pass
 
         if media_kind in ("photo", "video", "raw"):
@@ -283,11 +387,12 @@ class HubDB:
         if category:
             where.append("category=?")
             params.append(category)
+        _append_search(where, params)
 
         where_sql = " AND ".join(where)
         total = int(c.execute(f"SELECT COUNT(*) FROM media WHERE {where_sql}", params).fetchone()[0])
 
-        if mode == "random":
+        if mode == "random" and not q_tokens:
             # Fast random sampling without full-table sort on 114k rows
             if total == 0:
                 return [], 0
@@ -317,6 +422,31 @@ class HubDB:
             (*params, limit, offset),
         ).fetchall()
         return [dict(r) for r in rows], total
+
+    def get_years_for_month(self, month: int) -> list[dict[str, Any]]:
+        mm_s = f"{month:02d}"
+        rows = self._conn().execute(
+            "SELECT exif_year, COUNT(*) AS c FROM media WHERE trashed=0 AND exif_ym LIKE ? AND exif_year != '' GROUP BY exif_year ORDER BY exif_year DESC",
+            (f"%-{mm_s}",),
+        ).fetchall()
+        return [{"year": r["exif_year"], "count": r["c"]} for r in rows]
+
+    def pick_on_this_day_photos(self, month: int, day: int, count: int = 1) -> list[dict[str, Any]]:
+        mm_s = f"{month:02d}"
+        dd_s = f"{day:02d}"
+        rows = self._conn().execute(
+            """
+            SELECT * FROM media
+            WHERE trashed=0 AND media_kind='photo' AND ext IN ('.jpg','.jpeg','.png')
+              AND exif_ym LIKE ?
+            ORDER BY
+              CASE WHEN (rel_path LIKE ? OR rel_path LIKE ? OR rel_path LIKE ?) THEN 0 ELSE 1 END,
+              RANDOM()
+            LIMIT ?
+            """,
+            (f"%-{mm_s}", f"%{mm_s}{dd_s}%", f"%-{mm_s}-{dd_s}%", f"%_{mm_s}_{dd_s}%", count),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def pick_random_photos(self, count: int = 1, year: str = "", ym: str = "") -> list[dict[str, Any]]:
         c = self._conn()

@@ -15,7 +15,8 @@ qnap-photo-organizer/
 ├── photo_organizer.py          # 核心資料救援相片／影片去重分類引擎（純標準函式庫）
 ├── organize_photos.sh          # QNAP 一鍵互動式掃描預覽與整理精靈
 ├── hub/                        # 手機相簿 Review + 自動備份 + LINE Bot 服務（Port 8095）
-│   ├── server.py               # 輕量 HTTP 伺服器、手機深色介面、EXIF 縮圖、Range 影片串流、自動同步 API
+│   ├── auth.py                 # 帳密分離、PBKDF2-SHA256 密碼雜湊、簽章 Session Cookie 與防暴力破解
+│   ├── server.py               # 輕量 HTTP 伺服器、手機深色介面、滑動切圖、搜尋、批次選取、那年今日與自動同步 API
 │   ├── db.py                   # SQLite WAL 高速相簿索引（11 萬+ 檔毫秒級查詢）
 │   ├── backup_engine.py        # Mobile_Inbox / 手機同步 / LINE 傳圖 SHA-256 自動去重歸檔引擎
 │   ├── line_bot.py             # LINE Messaging API Webhook（Flex 圖卡、收藏/待刪 Postback、推播通知）
@@ -79,12 +80,14 @@ python3 /share/PhotoOrganizer/photo_organizer.py --undo "<輸出目錄>/_整理�
 ## 第二部分：手機相簿 Review ＋ 自動備份 ＋ LINE Bot（`hub/`）
 
 ### 主要功能
-- **📱 手機專屬 Web Review（Port 8095）**：支援隨機回憶、依年份／月份、無日期分類、影片（HTTP `206` Range 拖拉串流）、❤️ 收藏、🗑️ 安全待刪暫存區（可一鍵還原）、乾淨登入頁（30 天 `HttpOnly` Cookie）。
+- **📱 手機專屬 Web Review（Port 8095）**：支援隨機回憶、**📆 那年今日（歷年同月回憶）**、依年份／月份、無日期分類、影片（HTTP `206` Range 拖拉串流）、❤️ 收藏、🗑️ 安全待刪暫存區（支援單張還原、批次還原與**雙重確認一鍵清空**）。
+- **👆 流暢手機互動與效率管理**：燈箱支援**手指左右滑動切圖／下滑關閉**與鍵盤快捷鍵、`🔍 關鍵字即時搜尋`（檔名、相機型號、年月）、`☑️ 批次多選`（批次收藏／取消收藏／移至待刪／還原／永久刪除）。
+- **🔐 帳密分離與安全防護**：將「網頁登入密碼（`WEB_PASSWORD`）」與「iPhone 自動備份 API Token（`ACCESS_TOKEN`）」完全分離；支援於網頁內直接修改自訂密碼（PBKDF2-SHA256 加密儲存於 `data/auth.json` 並自動登出其他舊裝置，且**不影響 iPhone 自動備份**）、簽章 `HttpOnly` Session Cookie、一鍵登出與登入防暴力破解鎖定。
 - **🔄 三軌全自動備份（皆自動 SHA-256 去重＋依年月歸檔）**：
   1. **iPhone 原生「捷徑」自動化（免裝 App）**：定時／充電時 POST 原檔至 `/api/auto-sync?token=...`（自動從檔頭辨識 HEIC/JPG/MOV/MP4），結束呼叫 `/api/auto-sync/finish` 觸發 LINE 結報推播。
   2. **Qfile Pro 背景收件匣**：自動上傳至 `/share/Multimedia/Mobile_Inbox`，NAS 背景排程每 10 分鐘自動歸檔並推播 LINE 通知。
   3. **LINE 聊天室隨手傳圖／影片**：傳給 LINE Bot 立即下載並去重歸檔。
-- **💬 LINE Messaging API 互動介面（`/line/webhook`）**：支援 `隨機回憶`、`年份`、`2010`、`2011-05`、`立即備份`、`收藏`、`狀態`、`相簿`，Flex 圖卡內建 `❤️ 收藏` / `🗑️ 移至待刪` / `🎲 下一張` Postback 按鈕。
+- **💬 LINE Messaging API 互動介面（`/line/webhook`）**：支援 `隨機回憶`、`那年今日`、`年份`、`2010`、`2011-05`、`立即備份`、`收藏`、`狀態`、`相簿`，Flex 圖卡內建 `❤️ 收藏` / `🗑️ 移至待刪` / `🎲 下一張` Postback 按鈕。
 - **🔒 永久免費短網址（Tailscale Funnel）**：`hub/start_tailscale.sh` 採 Userspace 模式（免 `/dev/net/tun`、免改路由器 Port），自動配發 Let's Encrypt HTTPS 憑證。
 
 ---

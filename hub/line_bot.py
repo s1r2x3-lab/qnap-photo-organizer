@@ -33,6 +33,7 @@ def quick_reply_items() -> dict[str, Any]:
     return {
         "items": [
             {"type": "action", "action": {"type": "message", "label": "🎲 隨機回憶", "text": "隨機回憶"}},
+            {"type": "action", "action": {"type": "message", "label": "📆 那年今日", "text": "那年今日"}},
             {"type": "action", "action": {"type": "message", "label": "📅 年份瀏覽", "text": "年份"}},
             {"type": "action", "action": {"type": "message", "label": "📥 立即備份", "text": "立即備份"}},
             {"type": "action", "action": {"type": "message", "label": "❤️ 我的收藏", "text": "收藏"}},
@@ -294,6 +295,22 @@ class LineBot:
         low = text.lower()
 
         # 2) 指令路由
+        if any(k in low for k in ("那年今日", "歷史上的今天", "那年今月")):
+            now = datetime.now()
+            items = self.db.pick_on_this_day_photos(now.month, now.day, count=1)
+            _, total_m = self.db.query_media(mode="onthisday", month=now.month, day=now.day, limit=1)
+            if not items:
+                self.reply(reply_token, [{"type": "text", "text": f"目前找不到歷年 {now.month} 月的相片紀錄。"}])
+            else:
+                self.reply(
+                    reply_token,
+                    [
+                        self._build_photo_flex(items[0], title_prefix=f"📆 那年今月（歷年 {now.month} 月共 {total_m:,} 檔）"),
+                        {"type": "text", "text": f"🌐 瀏覽歷年 {now.month} 月全部回憶：\n{self._web_url('mode=onthisday')}"},
+                    ],
+                )
+            return
+
         if any(k in low for k in ("隨機", "回憶", "看照片", "抽")):
             items = self.db.pick_random_photos(count=1)
             if not items:

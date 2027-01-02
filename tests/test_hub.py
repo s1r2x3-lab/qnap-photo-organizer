@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""單元測試：涵蓋 hub/db.py、hub/backup_engine.py、hub/line_bot.py 與 hub/server.py 核心邏輯。"""
+"""單元測試：涵蓋 hub/auth.py、hub/db.py、hub/backup_engine.py、hub/line_bot.py 與 hub/server.py 核心邏輯。"""
 from __future__ import annotations
 
+import atexit
 import base64
 import hashlib
 import hmac
+import http.client
+import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.parse
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,26 +29,47 @@ _TMP_ENV = tempfile.TemporaryDirectory()
 os.environ["PHOTO_ROOT"] = str(Path(_TMP_ENV.name) / "photos")
 os.environ["INBOX_DIR"] = str(Path(_TMP_ENV.name) / "inbox")
 os.environ["DATA_DIR"] = str(Path(_TMP_ENV.name) / "data")
-os.environ["ACCESS_TOKEN"] = "test-access-token"
+os.environ["ACCESS_TOKEN"] = "test-api-backup-token-999"
+os.environ["WEB_PASSWORD"] = "initial-web-pass"
 os.environ["SIGNING_SECRET"] = "test-signing-secret"
 os.environ["ORGANIZER_DIR"] = str(ROOT)
 
+import auth as hub_auth  # noqa: E402
 import backup_engine  # noqa: E402
 import db as hub_db  # noqa: E402
 import line_bot  # noqa: E402
 import server  # noqa: E402
 
 
-def _make_minimal_valid_jpeg() -> bytes:
-    # Minimal valid JPEG with SOI, APP0, SOF0 (640x480), SOS, EOI
+def _cleanup_module_env() -> None:
+    try:
+        server.db.close()
+    except Exception:
+        pass
+    try:
+        _TMP_ENV.cleanup()
+    except Exception:
+        pass
+
+
+atexit.register(_cleanup_module_env)
+
+
+def _make_minimal_valid_jpeg(salt: bytes = b"") -> bytes:
     sof0 = (
         b"\xff\xc0\x00\x11\x08"
         b"\x01\xe0"  # height = 480
         b"\x02\x80"  # width = 640
         b"\x03\x01\x11\x00\x02\x11\x01\x03\x11\x01"
     )
-    payload = b"\x00" * 40000
-    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + sof0 + b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00" + payload + b"\xff\xd9"
+    payload = (salt + b"\x00" * 40000)[:40000]
+    return (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        + sof0
+        + b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00"
+        + payload
+        + b"\xff\xd9"
+    )
 
 
 class TestHub(unittest.TestCase):
@@ -64,33 +91,132 @@ class TestHub(unittest.TestCase):
         self.assertFalse(server.verify_sig(42, "raw", sig, str(exp)))
         self.assertFalse(server.verify_sig(42, "thumb", sig, str(int(time.time()) - 10)))
 
-    def test_db_and_backup_dedup(self) -> None:
+    def test_auth_separation_password_change_and_rate_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            am = hub_auth.AuthManager(
+                data_dir=Path(td),
+                api_token="api-secret-token",
+                signing_secret="sign-secret",
+                env_web_password="my-web-password",
+            )
+            self.assertTrue(am.is_separated)
+            self.assertEqual(am.password_source, "env_web_password")
+            self.assertTrue(am.verify_web_password("my-web-password"))
+            self.assertFalse(am.verify_web_password("api-secret-token"))
+            self.assertTrue(am.verify_api_token("api-secret-token"))
+
+            old_cookie = am.create_session_cookie_value()
+            self.assertTrue(am.verify_session_cookie(old_cookie))
+
+            # Wrong current password must fail
+            ok, _ = am.set_custom_password("wrong-old", "new-strong-pw")
+            self.assertFalse(ok)
+
+            # Too short new password must fail
+            ok, _ = am.set_custom_password("my-web-password", "123")
+            self.assertFalse(ok)
+
+            # Valid password change rotates session epoch & persists PBKDF2 hash
+            ok, _ = am.set_custom_password("my-web-password", "new-strong-pw")
+            self.assertTrue(ok)
+            self.assertEqual(am.password_source, "custom_file")
+            self.assertTrue(am.verify_web_password("new-strong-pw"))
+            self.assertFalse(am.verify_web_password("my-web-password"))
+            # Old session cookie must be invalidated; API token remains unchanged!
+            self.assertFalse(am.verify_session_cookie(old_cookie))
+            self.assertTrue(am.verify_api_token("api-secret-token"))
+
+            # Reload from disk verifies persistence
+            am2 = hub_auth.AuthManager(
+                data_dir=Path(td),
+                api_token="api-secret-token",
+                signing_secret="sign-secret",
+                env_web_password="my-web-password",
+            )
+            self.assertTrue(am2.verify_web_password("new-strong-pw"))
+            self.assertFalse(am2.verify_web_password("my-web-password"))
+
+            # Rate limiting after RATE_LIMIT_MAX_ATTEMPTS failures
+            for _ in range(hub_auth.RATE_LIMIT_MAX_ATTEMPTS):
+                am2.record_login_failure("1.2.3.4")
+            allowed, retry = am2.check_rate_limit("1.2.3.4")
+            self.assertFalse(allowed)
+            self.assertGreater(retry, 0)
+            am2.clear_login_failures("1.2.3.4")
+            allowed2, _ = am2.check_rate_limit("1.2.3.4")
+            self.assertTrue(allowed2)
+
+    def test_db_search_onthisday_batch_and_backup_dedup(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "organized"
             inbox = Path(td) / "inbox"
             root.mkdir()
             inbox.mkdir()
             db = hub_db.HubDB(Path(td) / "hub.db", root)
-            eng = backup_engine.BackupEngine(db=db, photo_root=root, inbox_dir=inbox)
+            try:
+                eng = backup_engine.BackupEngine(db=db, photo_root=root, inbox_dir=inbox)
 
-            jpg_bytes = _make_minimal_valid_jpeg()
-            f1 = inbox / "IMG_20250701_120000.jpg"
-            f1.write_bytes(jpg_bytes)
-            r1 = eng.ingest_file(f1, source_label="phone_autosync")
-            self.assertEqual(r1["status"], "archived")
-            self.assertEqual(db.count_media(), 1)
+                jpg_bytes = _make_minimal_valid_jpeg(b"A")
+                f1 = inbox / "IMG_20250701_120000.jpg"
+                f1.write_bytes(jpg_bytes)
+                r1 = eng.ingest_file(f1, source_label="phone_autosync")
+                self.assertEqual(r1["status"], "archived")
+                self.assertEqual(db.count_media(), 1)
 
-            # Second identical photo must be detected as duplicate by SHA-256
-            f2 = inbox / "IMG_20250701_120000_copy.jpg"
-            f2.write_bytes(jpg_bytes)
-            r2 = eng.ingest_file(f2, source_label="phone_autosync")
-            self.assertEqual(r2["status"], "duplicate")
-            self.assertEqual(db.count_media(), 1)
+                # Second identical photo must be detected as duplicate by SHA-256
+                f2 = inbox / "IMG_20250701_120000_copy.jpg"
+                f2.write_bytes(jpg_bytes)
+                r2 = eng.ingest_file(f2, source_label="phone_autosync")
+                self.assertEqual(r2["status"], "duplicate")
+                self.assertEqual(db.count_media(), 1)
 
-            # Favorite toggle
-            mid = int(r1["id"])
-            self.assertEqual(db.toggle_favorite(mid), 1)
-            self.assertEqual(db.toggle_favorite(mid), 0)
+                # Insert extra records for search & On This Day testing
+                id_canon = db.upsert_media(
+                    {
+                        "rel_path": "01_相片_依年份/2011/2011-01/IMG_20110102_090000.jpg",
+                        "category": "01_相片_依年份/2011/2011-01",
+                        "exif_year": "2011",
+                        "exif_ym": "2011-01",
+                        "camera_model": "Canon IXUS 80",
+                        "media_kind": "photo",
+                        "ext": ".jpg",
+                        "size": 50000,
+                    }
+                )
+                id_sony = db.upsert_media(
+                    {
+                        "rel_path": "01_相片_依年份/2015/2015-01/File000123.jpg",
+                        "category": "01_相片_依年份/2015/2015-01",
+                        "exif_year": "2015",
+                        "exif_ym": "2015-01",
+                        "camera_model": "SONY RX100",
+                        "media_kind": "photo",
+                        "ext": ".jpg",
+                        "size": 60000,
+                    }
+                )
+
+                # Keyword search (multi-token)
+                found, total = db.query_media(mode="search", q="Canon 2011-01")
+                self.assertEqual(total, 1)
+                self.assertEqual(found[0]["id"], id_canon)
+
+                # On This Day: month=1, day=2 -> exact_day match (20110102) sorted first!
+                otd_items, otd_total = db.query_media(mode="onthisday", month=1, day=2)
+                self.assertEqual(otd_total, 2)
+                self.assertEqual(otd_items[0]["id"], id_canon)
+                self.assertEqual(otd_items[0]["exact_day"], 1)
+                self.assertEqual(otd_items[1]["id"], id_sony)
+
+                # Batch favorite & unfavorite
+                self.assertEqual(db.batch_set_favorite([id_canon, id_sony], 1), 2)
+                favs, fav_total = db.query_media(mode="favorites")
+                self.assertEqual(fav_total, 2)
+                self.assertEqual(db.batch_set_favorite([id_canon], 0), 1)
+                _, fav_total2 = db.query_media(mode="favorites")
+                self.assertEqual(fav_total2, 1)
+            finally:
+                db.close()
 
     def test_line_signature_verification(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -99,26 +225,138 @@ class TestHub(unittest.TestCase):
             root.mkdir()
             inbox.mkdir()
             db = hub_db.HubDB(Path(td) / "hub.db", root)
-            eng = backup_engine.BackupEngine(db=db, photo_root=root, inbox_dir=inbox)
-            bot = line_bot.LineBot(
-                db=db,
-                backup_engine=eng,
-                photo_root=root,
-                channel_secret="my_secret_123",
-                channel_access_token="my_token_abc",
-                allowed_user_ids=set(),
-                notify_user_id="",
-                public_base_url="https://example.ts.net",
-                access_token="tok",
-                sign_url_fn=lambda mid, k: f"https://example.ts.net/media/{k}/{mid}",
-                trash_fn=lambda mid: (True, "ok"),
-                restore_fn=lambda mid: (True, "ok"),
+            try:
+                eng = backup_engine.BackupEngine(db=db, photo_root=root, inbox_dir=inbox)
+                bot = line_bot.LineBot(
+                    db=db,
+                    backup_engine=eng,
+                    photo_root=root,
+                    channel_secret="my_secret_123",
+                    channel_access_token="my_token_abc",
+                    allowed_user_ids=set(),
+                    notify_user_id="",
+                    public_base_url="https://example.ts.net",
+                    access_token="tok",
+                    sign_url_fn=lambda mid, k: f"https://example.ts.net/media/{k}/{mid}",
+                    trash_fn=lambda mid: (True, "ok"),
+                    restore_fn=lambda mid: (True, "ok"),
+                )
+                body = b'{"events":[]}'
+                good_sig = base64.b64encode(hmac.new(b"my_secret_123", body, hashlib.sha256).digest()).decode("ascii")
+                self.assertTrue(bot.verify_signature(body, good_sig))
+                self.assertFalse(bot.verify_signature(body + b"x", good_sig))
+                self.assertFalse(bot.verify_signature(body, "bad_sig"))
+            finally:
+                db.close()
+
+    def test_http_endpoints_login_password_batch_and_purge(self) -> None:
+        # Ingest 2 distinct photos into module-level server.backup_engine
+        f_a = server.INBOX_DIR / "IMG_20240102_100000.jpg"
+        f_b = server.INBOX_DIR / "IMG_20230102_110000.jpg"
+        f_a.write_bytes(_make_minimal_valid_jpeg(b"PHOTO_A"))
+        f_b.write_bytes(_make_minimal_valid_jpeg(b"PHOTO_B"))
+        ra = server.backup_engine.ingest_file(f_a, source_label="web_upload")
+        rb = server.backup_engine.ingest_file(f_b, source_label="web_upload")
+        id_a, id_b = int(ra["id"]), int(rb["id"])
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.HubHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1) Unauthenticated API call -> 401
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/stats")
+            self.assertEqual(conn.getresponse().status, 401)
+            conn.close()
+
+            # 2) Login with WEB_PASSWORD -> 302 + signed nas_photo_session cookie
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            body = urllib.parse.urlencode({"token": "initial-web-pass"})
+            conn.request("POST", "/login", body=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 302)
+            set_cookie = resp.getheader("Set-Cookie") or ""
+            self.assertIn("nas_photo_session=", set_cookie)
+            cookie_pair = set_cookie.split(";", 1)[0]
+            conn.close()
+
+            # 3) Change password via /api/auth/password
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/auth/password",
+                body=json.dumps({"current_password": "initial-web-pass", "new_password": "custom-new-pass"}),
+                headers={"Content-Type": "application/json", "Cookie": cookie_pair},
             )
-            body = b'{"events":[]}'
-            good_sig = base64.b64encode(hmac.new(b"my_secret_123", body, hashlib.sha256).digest()).decode("ascii")
-            self.assertTrue(bot.verify_signature(body, good_sig))
-            self.assertFalse(bot.verify_signature(body + b"x", good_sig))
-            self.assertFalse(bot.verify_signature(body, "bad_sig"))
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            new_cookie = (resp.getheader("Set-Cookie") or "").split(";", 1)[0]
+            self.assertTrue(new_cookie.startswith("nas_photo_session="))
+            self.assertNotEqual(new_cookie, cookie_pair)
+            conn.close()
+
+            # Old cookie must now be rejected (401), while API token still works!
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/auth/status", headers={"Cookie": cookie_pair})
+            self.assertEqual(conn.getresponse().status, 401)
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/auth/status", headers={"X-Access-Token": "test-api-backup-token-999"})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            st = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(st["separated"])
+            self.assertEqual(st["password_source"], "custom_file")
+            conn.close()
+
+            # 4) Safety guard: cannot purge active (non-trashed) photo
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", f"/api/purge/{id_a}", headers={"Cookie": new_cookie})
+            self.assertEqual(conn.getresponse().status, 400)
+            conn.close()
+
+            # 5) Batch trash both photos, then empty trash via /api/trash/purge
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/batch",
+                body=json.dumps({"action": "trash", "ids": [id_a, id_b]}),
+                headers={"Content-Type": "application/json", "Cookie": new_cookie},
+            )
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            res_trash = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(res_trash["processed"], 2)
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/trash/purge",
+                body=json.dumps({"all": True}),
+                headers={"Content-Type": "application/json", "Cookie": new_cookie},
+            )
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            res_purge = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(res_purge["purged"], 2)
+            self.assertGreater(res_purge["freed_bytes"], 70000)
+            self.assertIsNone(server.db.get_media(id_a))
+            self.assertIsNone(server.db.get_media(id_b))
+            conn.close()
+
+            # 6) Logout clears cookie
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/auth/logout", headers={"Cookie": new_cookie})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertIn("Max-Age=0", resp.getheader("Set-Cookie") or "")
+            conn.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":
