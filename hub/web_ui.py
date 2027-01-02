@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""Apple Photos / iOS 18 深色玻璃風格網頁相簿介面（零外部框架，支援 PWA、觸控手勢、雙擊縮放、幻燈片與響應式佈局）。"""
+"""吉卜力溫暖繪本風格網頁相簿 PWA（與 LINE 介面視覺 100% 統一：暖米白和紙、森林松綠、晴空水藍、視窗平衡字體與直覺操作）。"""
 from __future__ import annotations
 
 FAVICON_SVG = (
-    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E"
-    "%3Crect width='100' height='100' rx='24' fill='%23ffffff'/%3E"
-    "%3Crect x='41' y='10' width='18' height='34' rx='9' fill='%23ff9f0a'/%3E"
-    "%3Crect x='41' y='56' width='18' height='34' rx='9' fill='%230a84ff'/%3E"
-    "%3Crect x='10' y='41' width='34' height='18' rx='9' fill='%23ff375f'/%3E"
-    "%3Crect x='56' y='41' width='34' height='18' rx='9' fill='%2330d158'/%3E"
-    "%3Crect x='41' y='10' width='18' height='34' rx='9' fill='%23ffd60a' transform='rotate(45 50 50)'/%3E"
-    "%3Crect x='41' y='10' width='18' height='34' rx='9' fill='%2332ade6' transform='rotate(135 50 50)'/%3E"
-    "%3Crect x='41' y='10' width='18' height='34' rx='9' fill='%23af52de' transform='rotate(225 50 50)'/%3E"
-    "%3Crect x='41' y='10' width='18' height='34' rx='9' fill='%23ff453a' transform='rotate(315 50 50)'/%3E"
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+    "%3Crect width='64' height='64' rx='18' fill='%23fcf8f0'/%3E"
+    "%3Crect x='10' y='16' width='44' height='34' rx='10' fill='%23e6f0e8' stroke='%232e6b5e' stroke-width='3.2'/%3E"
+    "%3Cpath d='M12 42l12-12 9 9 8-7 11 10v2a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6v-2z' fill='%235e9c74'/%3E"
+    "%3Ccircle cx='24' cy='26' r='5' fill='%23efa84a'/%3E"
     "%3C/svg%3E"
 )
 
@@ -23,124 +18,136 @@ INDEX_HTML = (
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="NAS 相簿">
-<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="家庭相簿">
+<meta name="theme-color" content="#faf5e8">
 <link rel="icon" href="__FAVICON__">
 <link rel="apple-touch-icon" href="__FAVICON__">
-<title>QNAP 家庭相簿</title>
+<title>🌿 家庭回憶相簿</title>
 <style>
   :root {
-    --bg: #000000;
-    --bg-elev: #121216;
-    --surface: #1c1c1e;
-    --surface-2: #2c2c2e;
-    --surface-3: #3a3a3c;
-    --glass: rgba(24, 24, 28, 0.78);
-    --glass-strong: rgba(18, 18, 22, 0.90);
-    --border: rgba(255, 255, 255, 0.10);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --text: #ffffff;
-    --text-2: rgba(235, 235, 245, 0.72);
-    --text-3: rgba(235, 235, 245, 0.44);
-    --blue: #0a84ff;
-    --indigo: #5e5ce6;
-    --pink: #ff375f;
-    --green: #30d158;
-    --orange: #ff9f0a;
-    --red: #ff453a;
+    --bg-base: #f6f0e2;
+    --paper: #fcf8f0;
+    --parchment: #f2e9d8;
+    --meadow: #eaf3ea;
+    --glass: rgba(252, 248, 240, 0.88);
+    --border: rgba(138, 114, 86, 0.18);
+    --border-strong: rgba(138, 114, 86, 0.28);
+    --shadow-soft: 0 8px 24px rgba(94, 74, 48, 0.10);
+    --shadow-card: 0 4px 14px rgba(94, 74, 48, 0.09);
+    --ink: #3a2e25;
+    --ink-2: #6e5d4f;
+    --ink-3: #968574;
+    --forest: #4e8763;
+    --forest-deep: #35694e;
+    --teal: #3c7d8c;
+    --terracotta: #d67052;
+    --rose: #d45d79;
+    --honey: #c98a2e;
+    --clay: #c65a52;
     --safe-t: env(safe-area-inset-top, 0px);
     --safe-b: env(safe-area-inset-bottom, 0px);
     --grid-cols-m: 3;
-    --grid-cols-d: 6;
+    --grid-cols-d: 5;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0;
     padding: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro TC", "PingFang TC", "Microsoft JhengHei UI", "Noto Sans TC", sans-serif;
+    min-height: 100%;
+    color: var(--ink);
+    background:
+      radial-gradient(900px 520px at 12% 0%, rgba(255, 236, 179, 0.55), transparent 68%),
+      radial-gradient(820px 520px at 90% 8%, rgba(196, 230, 236, 0.45), transparent 68%),
+      radial-gradient(900px 580px at 85% 96%, rgba(188, 219, 189, 0.42), transparent 68%),
+      linear-gradient(180deg, #faf5e8 0%, #f4ecdb 52%, #edf2e6 100%);
+    background-attachment: fixed;
+    font-family: "PingFang TC", "Hiragino Sans", -apple-system, BlinkMacSystemFont, "Microsoft JhengHei UI", "Noto Sans TC", sans-serif;
     -webkit-font-smoothing: antialiased;
     font-variant-numeric: tabular-nums;
     overscroll-behavior-y: none;
   }
-  svg.ic { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  svg.ic { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
   svg.ic-sm { width: 15px; height: 15px; }
   svg.ic-fill { fill: currentColor; stroke: none; }
 
-  /* Frosted Top Navigation */
+  /* Warm Translucent Rice-Paper Header */
   header {
     position: sticky;
     top: 0;
     z-index: 30;
-    padding: calc(10px + var(--safe-t)) 14px 10px;
+    padding: calc(11px + var(--safe-t)) 14px 10px;
     background: var(--glass);
-    backdrop-filter: saturate(180%) blur(24px);
-    -webkit-backdrop-filter: saturate(180%) blur(24px);
-    border-bottom: 0.5px solid var(--border);
+    backdrop-filter: saturate(160%) blur(20px);
+    -webkit-backdrop-filter: saturate(160%) blur(20px);
+    border-bottom: 1px solid var(--border);
   }
-  .nav-inner { max-width: 1380px; margin: 0 auto; }
+  .nav-inner { max-width: 1280px; margin: 0 auto; }
   .top-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .app-logo {
-    width: 30px; height: 30px; border-radius: 8px; background: #fff;
+    width: 36px; height: 36px; border-radius: 12px;
+    background: linear-gradient(145deg, #fffdf7 0%, #efe4cd 100%);
+    border: 1px solid rgba(255,255,255,0.9);
     display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 2px 10px rgba(10,132,255,.28); flex-shrink: 0;
+    box-shadow: 0 4px 12px rgba(96, 74, 48, 0.14);
+    flex-shrink: 0;
   }
   .brand-txt { display: flex; flex-direction: column; min-width: 0; }
-  .brand-title { font-weight: 700; font-size: 16px; letter-spacing: -0.2px; line-height: 1.15; white-space: nowrap; }
-  .brand-sub { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-title { font-weight: 800; font-size: 17px; letter-spacing: 0.3px; color: var(--ink); line-height: 1.18; white-space: nowrap; }
+  .brand-sub { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .top-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
 
-  .pill-btn, .icon-btn, select.ios-select {
+  .pill-btn, .icon-btn, select.gh-select {
     appearance: none;
-    border: 0.5px solid var(--border);
-    background: rgba(255, 255, 255, 0.08);
-    color: var(--text);
+    border: 1px solid var(--border);
+    background: var(--paper);
+    color: var(--ink);
     border-radius: 999px;
     font-family: inherit;
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 14px;
+    font-weight: 600;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
     text-decoration: none;
-    transition: background .15s, transform .12s, border-color .15s;
+    box-shadow: 0 2px 6px rgba(94, 74, 48, 0.06);
+    transition: background .15s, transform .12s, border-color .15s, box-shadow .15s;
   }
-  .pill-btn { padding: 7px 13px; }
-  .icon-btn { width: 34px; height: 34px; padding: 0; }
-  select.ios-select {
-    padding: 7px 28px 7px 13px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23aeb4be' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  .pill-btn { padding: 8px 15px; }
+  .icon-btn { width: 38px; height: 38px; padding: 0; }
+  select.gh-select {
+    padding: 8px 32px 8px 14px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%236e5d4f' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
-    background-position: right 10px center;
+    background-position: right 11px center;
   }
-  select.ios-select option { background: #1c1c1e; color: #fff; }
-  .pill-btn:active, .icon-btn:active { transform: scale(0.95); }
-  .pill-btn:disabled, .icon-btn:disabled { opacity: 0.36; cursor: not-allowed; transform: none; }
-  .pill-blue { background: var(--blue); border-color: rgba(255,255,255,.15); color: #fff; font-weight: 600; }
-  .pill-green { background: var(--green); border-color: rgba(255,255,255,.15); color: #05220d; font-weight: 700; }
-  .pill-red { background: rgba(255,69,58,.18); border-color: rgba(255,69,58,.42); color: #ff6961; font-weight: 600; }
-  .pill-red-solid { background: var(--red); border-color: transparent; color: #fff; font-weight: 600; }
-  .pill-amber { background: rgba(255,159,10,.20); border-color: rgba(255,159,10,.45); color: #ffd426; font-weight: 600; }
+  .pill-btn:active, .icon-btn:active { transform: scale(0.96); }
+  .pill-btn:disabled, .icon-btn:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
+  .pill-forest { background: var(--forest); border-color: var(--forest); color: #fffaf0; }
+  .pill-teal { background: var(--teal); border-color: var(--teal); color: #fffaf0; }
+  .pill-terra { background: var(--terracotta); border-color: var(--terracotta); color: #fffaf0; }
+  .pill-rose { background: var(--rose); border-color: var(--rose); color: #fffaf0; }
+  .pill-honey { background: #fdf1d6; border-color: #e6c17a; color: #8c5a14; }
+  .pill-clay { background: #fceae8; border-color: #e6b3ae; color: #a83c35; }
+  .pill-clay-solid { background: var(--clay); border-color: var(--clay); color: #fffaf0; }
 
-  /* Secondary Category Strip */
+  /* Friendly Category Pills */
   .sub-tabs {
-    display: flex; gap: 6px; overflow-x: auto; padding-top: 10px; scrollbar-width: none;
+    display: flex; gap: 7px; overflow-x: auto; padding-top: 10px; scrollbar-width: none;
   }
   .sub-tabs::-webkit-scrollbar { display: none; }
   .chip {
     flex: 0 0 auto;
-    border: 0.5px solid transparent;
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--text-2);
-    padding: 6px 13px;
+    border: 1px solid var(--border);
+    background: rgba(255, 252, 245, 0.78);
+    color: var(--ink-2);
+    padding: 7px 14px;
     border-radius: 999px;
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 13.5px;
+    font-weight: 600;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
@@ -148,178 +155,180 @@ INDEX_HTML = (
     transition: all .16s ease;
   }
   .chip.active {
-    background: #ffffff;
-    color: #000000;
-    font-weight: 600;
-    box-shadow: 0 2px 10px rgba(255,255,255,.18);
+    background: var(--forest);
+    border-color: var(--forest);
+    color: #fffaf0;
+    box-shadow: 0 4px 12px rgba(78, 135, 99, 0.28);
   }
   .chip .cnt {
     font-size: 11px; padding: 1px 6px; border-radius: 999px;
-    background: rgba(255,69,58,.24); color: #ff6961; font-weight: 600;
+    background: #f8ddd9; color: #a83c35; font-weight: 700;
   }
-  .chip.active .cnt { background: rgba(255,69,58,.15); color: #d70015; }
+  .chip.active .cnt { background: rgba(255,255,255,.24); color: #fffaf0; }
 
-  /* iOS Spotlight Search Bar */
+  /* Warm Search Bar */
   .search-drawer {
-    max-width: 1380px; margin: 0 auto;
-    padding: 10px 14px 2px;
+    max-width: 1280px; margin: 0 auto;
+    padding: 12px 14px 2px;
     display: none;
   }
   .search-drawer.open { display: block; }
   @media (min-width: 840px) { .search-drawer.allow { display: block; } }
   .search-box {
     display: flex; align-items: center; gap: 8px;
-    background: var(--surface);
-    border: 0.5px solid var(--border);
-    border-radius: 14px;
-    padding: 4px 6px 4px 12px;
+    background: var(--paper);
+    border: 1.5px solid var(--border);
+    border-radius: 16px;
+    padding: 5px 6px 5px 14px;
+    box-shadow: var(--shadow-card);
     transition: border-color .15s, box-shadow .15s;
   }
-  .search-box:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(10,132,255,.22); }
+  .search-box:focus-within { border-color: var(--teal); box-shadow: 0 0 0 4px rgba(60, 125, 140, 0.16); }
   .search-box input {
-    flex: 1; background: transparent; border: none; color: var(--text);
-    font-size: 14px; padding: 7px 0; outline: none; font-family: inherit;
+    flex: 1; background: transparent; border: none; color: var(--ink);
+    font-size: 15px; padding: 7px 0; outline: none; font-family: inherit;
   }
-  .search-box input::placeholder { color: var(--text-3); }
+  .search-box input::placeholder { color: var(--ink-3); }
 
   /* Main Container */
-  main { max-width: 1380px; margin: 0 auto; padding-bottom: calc(108px + var(--safe-b)); }
+  main { max-width: 1280px; margin: 0 auto; padding-bottom: calc(114px + var(--safe-b)); }
 
-  /* Apple Photos Memory Hero Banner */
+  /* Warm Ghibli Memory Storybook Hero */
   .memory-hero {
     position: relative;
-    margin: 12px 14px 10px;
-    height: 196px;
-    border-radius: 22px;
+    margin: 14px 14px 10px;
+    height: 204px;
+    border-radius: 26px;
     overflow: hidden;
-    background: linear-gradient(135deg, #1b2238 0%, #10121a 100%);
-    border: 0.5px solid var(--border-strong);
-    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+    background: #dcd2be;
+    border: 3px solid rgba(255, 252, 245, 0.92);
+    box-shadow: 0 14px 34px rgba(92, 72, 48, 0.18);
     display: none;
     cursor: pointer;
   }
-  @media (min-width: 720px) { .memory-hero { height: 248px; } }
+  @media (min-width: 720px) { .memory-hero { height: 260px; } }
   .memory-hero.show { display: block; }
   .memory-hero img.hero-bg {
     position: absolute; inset: 0; width: 100%; height: 100%;
-    object-fit: cover; filter: brightness(0.76) saturate(1.12);
-    transform: scale(1.02); transition: transform .6s ease;
+    object-fit: cover; filter: brightness(0.84) saturate(1.06);
+    transform: scale(1.01); transition: transform .6s ease;
   }
-  .memory-hero:hover img.hero-bg { transform: scale(1.06); }
+  .memory-hero:hover img.hero-bg { transform: scale(1.05); }
   .memory-hero::after {
     content: ""; position: absolute; inset: 0;
-    background: linear-gradient(180deg, rgba(0,0,0,0.08) 0%, rgba(0,0,0,0.22) 45%, rgba(0,0,0,0.86) 100%);
+    background: linear-gradient(180deg, rgba(46,35,24,0.06) 0%, rgba(46,35,24,0.22) 45%, rgba(40,30,20,0.84) 100%);
   }
   .hero-content {
-    position: absolute; inset: 0; z-index: 2; padding: 18px 20px;
+    position: absolute; inset: 0; z-index: 2; padding: 20px 22px;
     display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;
   }
-  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #93c5fd; }
-  .hero-title { font-size: 26px; font-weight: 800; letter-spacing: -0.4px; line-height: 1.15; text-shadow: 0 2px 14px rgba(0,0,0,.5); }
+  .hero-kicker { font-size: 12px; font-weight: 700; letter-spacing: 0.8px; color: #fce4a6; }
+  .hero-title { font-size: 26px; font-weight: 800; color: #fffaf0; line-height: 1.18; text-shadow: 0 2px 12px rgba(32,24,16,.55); }
   .hero-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-  .hero-sub { font-size: 13px; color: rgba(255,255,255,.80); }
+  .hero-sub { font-size: 13.5px; color: rgba(255,250,240,.90); }
   .hero-btns { display: flex; gap: 8px; }
   .hero-play {
-    background: rgba(255,255,255,.92); color: #000; border: none; border-radius: 999px;
-    padding: 7px 14px; font-size: 13px; font-weight: 700; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 5px;
+    background: #fffaf0; color: var(--ink); border: none; border-radius: 999px;
+    padding: 8px 16px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+    box-shadow: 0 4px 12px rgba(32,24,16,.28);
   }
   .hero-glass {
-    background: rgba(255,255,255,.16); backdrop-filter: blur(16px); color: #fff;
-    border: 0.5px solid rgba(255,255,255,.28); border-radius: 999px;
-    padding: 7px 13px; font-size: 13px; font-weight: 600; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 5px;
+    background: rgba(255,250,240,.22); backdrop-filter: blur(14px); color: #fffaf0;
+    border: 1px solid rgba(255,250,240,.42); border-radius: 999px;
+    padding: 8px 14px; font-size: 13.5px; font-weight: 600; cursor: pointer;
   }
 
-  /* Controls & Meta Bar */
+  /* Controls & Meta */
   .controls {
     display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px 4px;
     align-items: center; justify-content: space-between;
   }
   .controls-left, .controls-right { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
   .meta-bar {
-    padding: 4px 14px 10px; font-size: 12px; color: var(--text-3);
+    padding: 4px 16px 10px; font-size: 13px; color: var(--ink-2);
     display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;
   }
 
-  /* Edge-to-Edge Apple Photos Grid */
+  /* Warm Scrapbook Photo Grid */
   .grid {
     display: grid;
     grid-template-columns: repeat(var(--grid-cols-m), 1fr);
-    gap: 2px;
-    padding: 0 2px;
+    gap: 6px;
+    padding: 0 10px;
   }
   @media (min-width: 720px) {
-    .grid { grid-template-columns: repeat(var(--grid-cols-d), 1fr); gap: 4px; padding: 0 14px; }
+    .grid { grid-template-columns: repeat(var(--grid-cols-d), 1fr); gap: 10px; padding: 0 14px; }
   }
   .tile {
     position: relative;
     aspect-ratio: 1 / 1;
-    background: #141418;
+    background: var(--parchment);
     overflow: hidden;
     cursor: pointer;
-    border-radius: 2px;
+    border-radius: 12px;
+    border: 2px solid rgba(255, 252, 245, 0.90);
+    box-shadow: var(--shadow-card);
+    transition: transform .18s ease, box-shadow .18s ease;
   }
-  @media (min-width: 720px) { .tile { border-radius: 8px; } }
+  @media (hover: hover) {
+    .tile:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(94, 74, 48, 0.16); }
+  }
   .tile img {
     width: 100%; height: 100%; object-fit: cover; display: block;
     transition: transform .25s ease, opacity .25s ease;
   }
-  @media (hover: hover) { .tile:hover img { transform: scale(1.04); } }
-  .tile.selected img, .tile.selected .video-ph { transform: scale(0.88); border-radius: 10px; opacity: 0.72; }
-  .tile.selected::after {
-    content: ""; position: absolute; inset: 0; border: 2.5px solid var(--blue); border-radius: inherit; pointer-events: none;
-  }
+  .tile.selected { border-color: var(--forest); box-shadow: 0 0 0 2px var(--forest); }
+  .tile.selected img, .tile.selected .video-ph { transform: scale(0.90); border-radius: 8px; opacity: 0.78; }
   .tile .sel-ring {
-    position: absolute; top: 7px; right: 7px; width: 24px; height: 24px;
-    border-radius: 50%; border: 2px solid rgba(255,255,255,.9);
-    background: rgba(0,0,0,.35); color: #fff;
+    position: absolute; top: 7px; right: 7px; width: 26px; height: 26px;
+    border-radius: 50%; border: 2px solid #fffaf0;
+    background: rgba(58,46,37,.45); color: #fffaf0;
     display: none; align-items: center; justify-content: center;
-    font-size: 13px; font-weight: 700; z-index: 4;
-    box-shadow: 0 2px 8px rgba(0,0,0,.45);
+    font-size: 14px; font-weight: 800; z-index: 4;
+    box-shadow: 0 2px 8px rgba(0,0,0,.3);
   }
   body.select-mode .tile .sel-ring { display: flex; }
-  .tile.selected .sel-ring { background: var(--blue); border-color: var(--blue); }
+  .tile.selected .sel-ring { background: var(--forest); border-color: var(--forest); }
 
   .tile-scrim {
     position: absolute; left: 0; right: 0; bottom: 0; height: 34%;
-    background: linear-gradient(180deg, transparent, rgba(0,0,0,.68));
+    background: linear-gradient(180deg, transparent, rgba(42,32,24,.66));
     pointer-events: none;
   }
   .tile .tag {
-    position: absolute; bottom: 5px; left: 6px; color: rgba(255,255,255,.92);
-    font-size: 10px; font-weight: 600; text-shadow: 0 1px 4px rgba(0,0,0,.85);
+    position: absolute; bottom: 6px; left: 8px; color: #fffaf0;
+    font-size: 11px; font-weight: 600; text-shadow: 0 1px 4px rgba(32,24,16,.8);
     pointer-events: none;
   }
   .tile .exact-pill {
-    position: absolute; top: 6px; left: 6px; background: var(--orange); color: #000;
-    font-size: 9px; font-weight: 800; padding: 2px 6px; border-radius: 999px;
+    position: absolute; top: 7px; left: 7px; background: var(--terracotta); color: #fffaf0;
+    font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+    box-shadow: 0 2px 6px rgba(0,0,0,.25);
   }
   .tile .fav-badge {
-    position: absolute; bottom: 5px; right: 6px; color: var(--pink);
-    filter: drop-shadow(0 1px 4px rgba(0,0,0,.85)); pointer-events: none;
+    position: absolute; bottom: 6px; right: 7px; color: #ff6b8b;
+    filter: drop-shadow(0 1px 4px rgba(32,24,16,.75)); pointer-events: none;
   }
   .video-ph {
     width: 100%; height: 100%; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 6px;
-    background: radial-gradient(circle at 30% 25%, #23304d, #0f131d);
+    background: linear-gradient(145deg, #4b7f8d 0%, #2f5b66 100%);
     transition: transform .22s ease, opacity .22s ease;
   }
   .play-orb {
-    width: 40px; height: 40px; border-radius: 50%;
-    background: rgba(255,255,255,.16); backdrop-filter: blur(12px);
-    border: 1px solid rgba(255,255,255,.28); color: #fff;
+    width: 44px; height: 44px; border-radius: 50%;
+    background: rgba(255,250,240,.22); backdrop-filter: blur(10px);
+    border: 1.5px solid rgba(255,250,240,.55); color: #fffaf0;
     display: flex; align-items: center; justify-content: center;
   }
-  .video-sz { font-size: 11px; color: rgba(255,255,255,.76); font-weight: 500; }
+  .video-sz { font-size: 12px; color: #fffaf0; font-weight: 600; }
 
-  /* Inline Pager (sits gracefully above floating dock) */
   .pager-wrap {
-    display: flex; justify-content: center; align-items: center; gap: 12px;
-    padding: 20px 14px 8px;
+    display: flex; justify-content: center; align-items: center; gap: 14px;
+    padding: 22px 14px 8px;
   }
 
-  /* Floating iOS Bottom Dock */
+  /* Warm Floating Bottom Navigation Dock */
   .dock-wrap {
     position: fixed;
     left: 0; right: 0;
@@ -327,7 +336,7 @@ INDEX_HTML = (
     z-index: 25;
     display: flex;
     justify-content: center;
-    padding: 0 14px;
+    padding: 0 12px;
     pointer-events: none;
   }
   .dock {
@@ -337,23 +346,23 @@ INDEX_HTML = (
     gap: 4px;
     padding: 6px 8px;
     border-radius: 999px;
-    background: rgba(28, 28, 32, 0.84);
-    backdrop-filter: saturate(190%) blur(26px);
-    -webkit-backdrop-filter: saturate(190%) blur(26px);
-    border: 0.5px solid var(--border-strong);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+    background: rgba(252, 248, 240, 0.94);
+    backdrop-filter: saturate(160%) blur(22px);
+    -webkit-backdrop-filter: saturate(160%) blur(22px);
+    border: 1px solid rgba(138, 114, 86, 0.22);
+    box-shadow: 0 12px 32px rgba(84, 64, 42, 0.18);
     max-width: 100%;
   }
   .dock-btn {
-    border: none; background: transparent; color: var(--text-2);
+    border: none; background: transparent; color: var(--ink-2);
     border-radius: 999px; padding: 7px 13px; cursor: pointer;
     display: flex; flex-direction: column; align-items: center; gap: 2px;
-    font-family: inherit; font-size: 10px; font-weight: 600;
+    font-family: inherit; font-size: 11px; font-weight: 700;
     transition: background .16s, color .16s, transform .12s;
-    min-width: 58px;
+    min-width: 60px;
   }
-  .dock-btn.active { background: rgba(10, 132, 255, 0.22); color: #5ac8fa; }
-  .dock-btn:active { transform: scale(0.93); }
+  .dock-btn.active { background: var(--meadow); color: var(--forest-deep); }
+  .dock-btn:active { transform: scale(0.94); }
 
   /* Floating Batch Action Bar */
   .batch-dock {
@@ -362,36 +371,41 @@ INDEX_HTML = (
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 9px 14px;
-    border-radius: 20px;
-    background: rgba(18, 28, 46, 0.94);
-    backdrop-filter: saturate(180%) blur(24px);
-    border: 1px solid rgba(10, 132, 255, 0.48);
-    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.72);
+    padding: 10px 14px;
+    border-radius: 22px;
+    background: var(--paper);
+    border: 2px solid var(--forest);
+    box-shadow: 0 14px 36px rgba(72, 56, 36, 0.24);
     width: 100%;
     max-width: 680px;
     flex-wrap: wrap;
   }
   .batch-dock.open { display: flex; }
 
-  /* Immersive Apple Photos Lightbox */
+  /* Warm Espresso Theater Lightbox (Gentle on Eyes + Photos Glow!) */
   .lb {
-    position: fixed; inset: 0; background: #000000; z-index: 60;
+    position: fixed; inset: 0; background: #1d1814; z-index: 60;
     display: none; flex-direction: column; touch-action: none;
     transition: background .2s ease;
   }
   .lb.open { display: flex; }
-  .lb-hud { transition: opacity .22s ease, transform .22s ease; }
+  .lb-hud { transition: opacity .22s ease; }
   .lb.chrome-hidden .lb-hud { opacity: 0; pointer-events: none; }
   .lb-top {
     position: absolute; top: 0; left: 0; right: 0; z-index: 5;
-    padding: calc(12px + var(--safe-t)) 14px 14px;
-    background: linear-gradient(180deg, rgba(0,0,0,.78) 0%, transparent 100%);
+    padding: calc(12px + var(--safe-t)) 14px 16px;
+    background: linear-gradient(180deg, rgba(29,24,20,.82) 0%, transparent 100%);
     display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    color: #fffaf0;
   }
   .lb-meta-top { display: flex; flex-direction: column; min-width: 0; }
-  .lb-date { font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .lb-sub { font-size: 11px; color: rgba(255,255,255,.72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lb-date { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lb-sub { font-size: 12px; color: rgba(255,250,240,.78); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lb-close {
+    width: 38px; height: 38px; border-radius: 50%; border: 1px solid rgba(255,250,240,.25);
+    background: rgba(255,250,240,.14); color: #fffaf0; font-size: 16px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
   .lb-stage {
     flex: 1; display: flex; align-items: center; justify-content: center;
     overflow: hidden; position: relative; user-select: none;
@@ -402,10 +416,11 @@ INDEX_HTML = (
   }
   .lb-arrow {
     position: absolute; top: 50%; transform: translateY(-50%); z-index: 4;
-    width: 44px; height: 44px; border-radius: 50%;
-    background: rgba(28, 28, 32, 0.65); backdrop-filter: blur(14px);
-    border: 0.5px solid rgba(255,255,255,.18); color: #fff;
-    cursor: pointer; display: none; align-items: center; justify-content: center;
+    width: 46px; height: 46px; border-radius: 50%;
+    background: rgba(252, 248, 240, 0.88);
+    border: 1px solid rgba(255,255,255,.9); color: var(--ink);
+    font-size: 24px; cursor: pointer; display: none; align-items: center; justify-content: center;
+    box-shadow: 0 6px 18px rgba(0,0,0,.35);
   }
   @media (min-width: 720px) { .lb-arrow { display: flex; } }
   .lb-arrow.prev { left: 18px; }
@@ -413,94 +428,93 @@ INDEX_HTML = (
   .lb-bottom {
     position: absolute; bottom: 0; left: 0; right: 0; z-index: 5;
     padding: 16px 14px calc(14px + var(--safe-b));
-    background: linear-gradient(0deg, rgba(0,0,0,.85) 0%, transparent 100%);
+    background: linear-gradient(0deg, rgba(29,24,20,.86) 0%, transparent 100%);
     display: flex; justify-content: center;
   }
   .lb-dock {
-    display: flex; align-items: center; gap: 6px; padding: 6px 10px;
-    border-radius: 999px; background: rgba(34, 34, 40, 0.78);
-    backdrop-filter: saturate(180%) blur(24px);
-    border: 0.5px solid rgba(255,255,255,.16);
+    display: flex; align-items: center; gap: 6px; padding: 7px 10px;
+    border-radius: 999px; background: rgba(252, 248, 240, 0.94);
+    border: 1px solid rgba(255,255,255,.95);
+    box-shadow: 0 10px 28px rgba(0,0,0,.45);
     flex-wrap: wrap; justify-content: center;
   }
   .lb-btn {
-    border: none; background: transparent; color: #fff;
-    border-radius: 999px; padding: 8px 13px; font-size: 13px; font-weight: 500;
+    border: none; background: transparent; color: var(--ink);
+    border-radius: 999px; padding: 8px 13px; font-size: 13.5px; font-weight: 700;
     cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
     text-decoration: none; font-family: inherit;
     transition: background .15s, transform .12s;
   }
-  .lb-btn:hover { background: rgba(255,255,255,.12); }
-  .lb-btn:active { transform: scale(0.92); }
-  .lb-btn.fav-on { color: var(--pink); }
-  .lb-btn.danger { color: #ff6961; }
-  .lb-btn.playing { background: rgba(10,132,255,.28); color: #64d2ff; }
+  .lb-btn:hover { background: var(--parchment); }
+  .lb-btn:active { transform: scale(0.93); }
+  .lb-btn.fav-on { color: var(--rose); }
+  .lb-btn.danger { color: var(--clay); }
+  .lb-btn.playing { background: var(--meadow); color: var(--forest-deep); }
 
-  /* Slide-Up iOS Info Sheet inside Lightbox */
+  /* Warm Rice-Paper Slide-Up EXIF Info Sheet */
   .info-sheet {
-    position: absolute; left: 50%; transform: translateX(-50%) translateY(115%);
-    bottom: calc(76px + var(--safe-b)); z-index: 6;
+    position: absolute; left: 50%; transform: translateX(-50%) translateY(120%);
+    bottom: calc(82px + var(--safe-b)); z-index: 6;
     width: calc(100% - 28px); max-width: 460px;
-    background: rgba(28, 28, 32, 0.94); backdrop-filter: blur(28px);
-    border: 0.5px solid var(--border-strong); border-radius: 20px;
-    padding: 16px 18px; transition: transform .24s cubic-bezier(.2,.8,.2,1);
-    box-shadow: 0 20px 50px rgba(0,0,0,.75);
+    background: var(--paper); color: var(--ink);
+    border: 1px solid var(--border-strong); border-radius: 22px;
+    padding: 18px 20px; transition: transform .24s cubic-bezier(.2,.8,.2,1);
+    box-shadow: 0 20px 50px rgba(0,0,0,.55);
   }
   .info-sheet.open { transform: translateX(-50%) translateY(0); }
-  .info-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 0.5px solid var(--border); font-size: 13px; }
+  .info-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--parchment); font-size: 13.5px; }
   .info-row:last-child { border-bottom: none; }
-  .info-k { color: var(--text-3); flex-shrink: 0; }
-  .info-v { color: var(--text); text-align: right; word-break: break-all; }
+  .info-k { color: var(--ink-2); flex-shrink: 0; font-weight: 600; }
+  .info-v { color: var(--ink); text-align: right; word-break: break-all; }
 
-  /* iOS Settings Grouped Panel */
+  /* Warm Cottage Settings & Family Management Panel */
   .panel { padding: 14px; max-width: 780px; margin: 0 auto; display: none; }
   .panel.open { display: block; }
   .sec-title {
-    font-size: 12px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
-    color: var(--text-3); padding: 14px 14px 6px;
+    font-size: 13px; font-weight: 800; letter-spacing: 0.4px;
+    color: var(--forest-deep); padding: 14px 10px 6px;
   }
-  .ios-card {
-    background: var(--surface); border: 0.5px solid var(--border);
-    border-radius: 18px; padding: 16px; margin-bottom: 12px;
+  .gh-card {
+    background: var(--paper); border: 1px solid var(--border);
+    border-radius: 22px; padding: 18px; margin-bottom: 12px;
+    box-shadow: var(--shadow-soft);
   }
-  .ios-card h3 { margin: 0 0 10px; font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
   .kv {
     display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    padding: 9px 0; border-bottom: 0.5px solid var(--border); font-size: 13px;
+    padding: 10px 0; border-bottom: 1px solid var(--parchment); font-size: 14px;
   }
   .kv:last-child { border-bottom: none; }
   .storage-bar {
-    height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin: 10px 0 8px;
+    height: 12px; border-radius: 999px; background: var(--parchment); overflow: hidden; margin: 10px 0 8px;
   }
-  .storage-fill { height: 100%; background: linear-gradient(90deg, #0a84ff, #5ac8fa); border-radius: 999px; }
-  .bento-4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 10px; }
+  .storage-fill { height: 100%; background: linear-gradient(90deg, #4e8763, #72b084); border-radius: 999px; }
+  .bento-4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; margin-top: 12px; }
   @media (min-width: 560px) { .bento-4 { grid-template-columns: repeat(4, 1fr); } }
-  .bento-stat { background: var(--surface-2); border-radius: 14px; padding: 11px 12px; }
-  .bento-stat .k { font-size: 11px; color: var(--text-3); }
-  .bento-stat .v { font-size: 18px; font-weight: 700; margin-top: 3px; }
-  .ios-input {
-    width: 100%; background: #0e0e11; color: #fff; border: 0.5px solid var(--border-strong);
-    border-radius: 12px; padding: 11px 13px; font-size: 14px; font-family: inherit; outline: none;
+  .bento-stat { background: var(--parchment); border-radius: 16px; padding: 12px 14px; }
+  .bento-stat .k { font-size: 12px; color: var(--ink-2); font-weight: 600; }
+  .bento-stat .v { font-size: 20px; font-weight: 800; margin-top: 4px; color: var(--ink); }
+  .gh-input {
+    width: 100%; background: #fffdf8; color: var(--ink); border: 1.5px solid var(--border);
+    border-radius: 12px; padding: 11px 14px; font-size: 14.5px; font-family: inherit; outline: none;
   }
-  .ios-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(10,132,255,.22); }
-  .form-row { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
-  .form-row label { font-size: 12px; color: var(--text-2); }
+  .gh-input:focus { border-color: var(--teal); box-shadow: 0 0 0 3px rgba(60, 125, 140, 0.16); }
+  .form-row { display: flex; flex-direction: column; gap: 5px; margin-bottom: 11px; }
+  .form-row label { font-size: 13px; color: var(--ink-2); font-weight: 600; }
 
-  /* Floating iOS Dynamic Island Style Toast */
+  /* Warm Floating Toast */
   .toast {
-    position: fixed; top: calc(14px + var(--safe-t)); left: 50%; transform: translateX(-50%) translateY(-120%);
-    background: rgba(34, 34, 40, 0.94); backdrop-filter: blur(20px);
-    border: 0.5px solid var(--border-strong); color: #fff;
-    padding: 10px 18px; border-radius: 999px; font-size: 13px; font-weight: 600;
-    z-index: 95; box-shadow: 0 10px 30px rgba(0,0,0,.6);
+    position: fixed; top: calc(14px + var(--safe-t)); left: 50%; transform: translateX(-50%) translateY(-130%);
+    background: var(--ink); color: #fffaf0;
+    padding: 11px 20px; border-radius: 999px; font-size: 14px; font-weight: 600;
+    z-index: 95; box-shadow: 0 10px 28px rgba(58, 46, 37, 0.34);
     transition: transform .26s cubic-bezier(.2,.9,.3,1); max-width: 90vw; text-align: center;
     pointer-events: none;
   }
   .toast.show { transform: translateX(-50%) translateY(0); }
 
   .empty-box {
-    grid-column: 1 / -1; text-align: center; padding: 64px 20px; color: var(--text-3);
-    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    grid-column: 1 / -1; text-align: center; padding: 64px 20px; color: var(--ink-2);
+    display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: 15px;
   }
 </style>
 </head>
@@ -511,29 +525,24 @@ INDEX_HTML = (
     <div class="top-row">
       <div class="brand">
         <div class="app-logo">
-          <svg width="22" height="22" viewBox="0 0 100 100">
-            <rect x="41" y="10" width="18" height="34" rx="9" fill="#ff9f0a"/>
-            <rect x="41" y="56" width="18" height="34" rx="9" fill="#0a84ff"/>
-            <rect x="10" y="41" width="34" height="18" rx="9" fill="#ff375f"/>
-            <rect x="56" y="41" width="34" height="18" rx="9" fill="#30d158"/>
-            <rect x="41" y="10" width="18" height="34" rx="9" fill="#ffd60a" transform="rotate(45 50 50)"/>
-            <rect x="41" y="10" width="18" height="34" rx="9" fill="#32ade6" transform="rotate(135 50 50)"/>
-            <rect x="41" y="10" width="18" height="34" rx="9" fill="#af52de" transform="rotate(225 50 50)"/>
-            <rect x="41" y="10" width="18" height="34" rx="9" fill="#ff453a" transform="rotate(315 50 50)"/>
+          <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
+            <rect x="10" y="16" width="44" height="34" rx="10" fill="#e6f0e8" stroke="#2e6b5e" stroke-width="3.5"/>
+            <path d="M12 42l12-12 9 9 8-7 11 10v2a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6v-2z" fill="#5e9c74"/>
+            <circle cx="24" cy="26" r="5" fill="#efa84a"/>
           </svg>
         </div>
         <div class="brand-txt">
-          <span class="brand-title">QNAP 家庭相簿</span>
-          <span class="brand-sub" id="diskSub">正在同步 NAS 相簿...</span>
+          <span class="brand-title">家庭回憶相簿</span>
+          <span class="brand-sub" id="diskSub">正在打開相簿...</span>
         </div>
       </div>
       <div class="top-actions">
         <button class="icon-btn" id="toggleSearchBtn" onclick="toggleSearch()" title="搜尋相片">
           <svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         </button>
-        <label class="pill-btn pill-green" style="cursor:pointer;" title="從手機挑選照片上傳備份">
+        <label class="pill-btn pill-forest" style="cursor:pointer;" title="挑選手機裡的照片存進家裡 NAS">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <span>備份</span>
+          <span>存照片</span>
           <input id="uploadInput" type="file" multiple accept="image/*,video/*" style="display:none">
         </label>
         <button class="icon-btn" onclick="doLogout()" title="登出">
@@ -543,25 +552,25 @@ INDEX_HTML = (
     </div>
 
     <div class="sub-tabs" id="subTabs">
-      <button class="chip active" data-mode="random">隨機回憶</button>
-      <button class="chip" data-mode="onthisday">那年今日</button>
-      <button class="chip" data-mode="year">年份時間軸</button>
-      <button class="chip" data-mode="videos">影片</button>
-      <button class="chip" data-mode="favorites">已收藏</button>
-      <button class="chip" data-mode="feature">無日期分類</button>
-      <button class="chip" data-mode="recent">最新備份</button>
-      <button class="chip" data-mode="trashed" id="tabTrashed">待刪暫存</button>
-      <button class="chip" data-mode="backup" id="tabBackup">設定與成員</button>
+      <button class="chip active" data-mode="random">☀️ 看隨機回憶</button>
+      <button class="chip" data-mode="onthisday">🌿 那年今日</button>
+      <button class="chip" data-mode="year">📖 選年份看</button>
+      <button class="chip" data-mode="videos">🎬 家庭影片</button>
+      <button class="chip" data-mode="favorites">❤️ 我的最愛</button>
+      <button class="chip" data-mode="feature">🖼️ 其他相片</button>
+      <button class="chip" data-mode="recent">☁️ 最新存檔</button>
+      <button class="chip" data-mode="trashed" id="tabTrashed">🗑️ 待刪暫存</button>
+      <button class="chip" data-mode="backup" id="tabBackup">🏡 小管家設定</button>
     </div>
   </div>
 </header>
 
 <div class="search-drawer allow" id="searchDrawer">
   <div class="search-box">
-    <svg class="ic ic-sm" style="color:var(--text-3)" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-    <input id="searchInput" type="search" placeholder="搜尋相機型號、檔名或年月（例如 Canon、iPhone、2011-05）">
-    <button class="icon-btn" id="clearSearchBtn" style="display:none;width:28px;height:28px;" title="清除">✕</button>
-    <button class="pill-btn pill-blue" style="padding:6px 13px;font-size:12px;" id="searchBtn">搜尋</button>
+    <svg class="ic ic-sm" style="color:var(--ink-3)" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <input id="searchInput" type="search" placeholder="輸入年份、月份或相機名稱找照片（例如：2011-05、Canon、iPhone）">
+    <button class="icon-btn" id="clearSearchBtn" style="display:none;width:30px;height:30px;box-shadow:none;border:none;" title="清除">✕</button>
+    <button class="pill-btn pill-teal" style="padding:7px 15px;font-size:13.5px;" id="searchBtn">找照片</button>
   </div>
 </div>
 
@@ -572,17 +581,17 @@ INDEX_HTML = (
   <div class="grid" id="grid"></div>
   <div class="pager-wrap" id="pager">
     <button class="pill-btn" id="prevPage">◀ 上一頁</button>
-    <span id="pageInfo" style="font-size:12px;color:var(--text-3);"></span>
-    <button class="pill-btn pill-blue" id="nextPage">下一頁 ▶</button>
+    <span id="pageInfo" style="font-size:13px;color:var(--ink-2);font-weight:600;"></span>
+    <button class="pill-btn pill-forest" id="nextPage">下一頁 ▶</button>
   </div>
   <div class="panel" id="backupPanel"></div>
 </main>
 
-<!-- Floating iOS Bottom Dock & Batch Dock -->
+<!-- Warm Floating Bottom Dock & Batch Dock -->
 <div class="dock-wrap">
   <nav class="dock" id="bottomDock">
     <button class="dock-btn active" data-mode="random">
-      <svg class="ic" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
+      <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
       <span>回憶</span>
     </button>
     <button class="dock-btn" data-mode="onthisday">
@@ -590,44 +599,43 @@ INDEX_HTML = (
       <span>那年今日</span>
     </button>
     <button class="dock-btn" data-mode="year">
-      <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-      <span>年份</span>
+      <svg class="ic" viewBox="0 0 24 24"><path d="M2.5 6.5c2.8-1.4 6.5-1.2 9.5.8 3-2 6.7-2.2 9.5-.8v12c-2.8-1.3-6.5-1.1-9.5.8-3-1.9-6.7-2.1-9.5-.8v-12z"/><line x1="12" y1="7.3" x2="12" y2="19.3"/></svg>
+      <span>選年份</span>
     </button>
     <button class="dock-btn" data-mode="favorites">
       <svg class="ic" viewBox="0 0 24 24"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-      <span>收藏</span>
+      <span>最愛</span>
     </button>
     <button class="dock-btn" data-mode="backup" id="dockSettings">
-      <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      <span>設定</span>
+      <svg class="ic" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H4.5A1.5 1.5 0 0 1 3 20v-9.5z"/><polyline points="9 21.5 9 13 15 13 15 21.5"/></svg>
+      <span>小管家</span>
     </button>
   </nav>
 
   <div class="batch-dock" id="batchBar">
     <div style="display:flex;align-items:center;gap:8px;">
-      <b id="batchCount" style="font-size:13px;color:#64d2ff;">已選 0 張</b>
-      <button class="pill-btn" style="padding:5px 10px;font-size:12px;" onclick="selectAllPage()">全選</button>
-      <button class="pill-btn" style="padding:5px 10px;font-size:12px;" onclick="exitSelectMode()">完成</button>
+      <b id="batchCount" style="font-size:14px;color:var(--forest-deep);">已勾選 0 張</b>
+      <button class="pill-btn" style="padding:6px 12px;font-size:13px;" onclick="selectAllPage()">全選</button>
+      <button class="pill-btn" style="padding:6px 12px;font-size:13px;" onclick="exitSelectMode()">完成</button>
     </div>
     <div id="batchActions" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
   </div>
 </div>
 
-<!-- Immersive Fullscreen Apple Photos Lightbox -->
+<!-- Immersive Warm Theater Lightbox -->
 <div class="lb" id="lightbox">
   <div class="lb-top lb-hud">
     <div class="lb-meta-top">
       <span class="lb-date" id="lbDate"></span>
       <span class="lb-sub" id="lbSub"></span>
     </div>
-    <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-      <span id="lbCounter" style="font-size:12px;color:rgba(255,255,255,.7);"></span>
-      <button class="icon-btn" onclick="closeLb()" title="關閉">✕</button>
+    <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+      <span id="lbCounter" style="font-size:13px;color:rgba(255,250,240,.8);"></span>
+      <button class="lb-close" onclick="closeLb()" title="關閉">✕</button>
     </div>
   </div>
 
   <div class="lb-stage" id="lbStage"></div>
-
   <div class="info-sheet" id="infoSheet"></div>
 
   <div class="lb-bottom lb-hud">
@@ -642,7 +650,7 @@ const NOW = new Date();
 let state = {
   mode:'random', year:'', ym:'', category:'', q:'',
   month: NOW.getMonth() + 1, day: NOW.getDate(), otdShuffle: false,
-  offset:0, limit:42, items:[], total:0, stats:null, curIdx:-1,
+  offset:0, limit:40, items:[], total:0, stats:null, curIdx:-1,
   selectMode:false, selectedIds: new Set(),
   role:'admin', isAdmin:true, canDelete:true,
   dense:false, zoomed:false, infoOpen:false, slideshowTimer:null, otdYears:[]
@@ -653,7 +661,7 @@ function toast(msg){
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(window._tt);
-  window._tt = setTimeout(()=>t.classList.remove('show'), 2600);
+  window._tt = setTimeout(()=>t.classList.remove('show'), 2700);
 }
 function fmtSize(b){
   const u=['B','KB','MB','GB','TB']; let i=0, v=Number(b||0);
@@ -665,7 +673,7 @@ function fmtHumanYm(ym, yr){
     const [y,m] = ym.split('-');
     return `${y} 年 ${Number(m)} 月`;
   }
-  return yr ? `${yr} 年` : '未標記日期';
+  return yr ? `${yr} 年` : '溫暖回憶';
 }
 function escHtml(s){
   return String(s||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -673,7 +681,7 @@ function escHtml(s){
 async function api(url, opts){
   const r = await fetch(url, opts);
   if(r.status===401){
-    toast('登入已過期，正在返回登入頁...');
+    toast('登入已逾時，請重新解鎖');
     setTimeout(()=>location.reload(), 650);
     throw new Error('401');
   }
@@ -688,12 +696,12 @@ function toggleSearch(){
 function toggleDensity(){
   state.dense = !state.dense;
   document.documentElement.style.setProperty('--grid-cols-m', state.dense ? '4' : '3');
-  document.documentElement.style.setProperty('--grid-cols-d', state.dense ? '8' : '6');
+  document.documentElement.style.setProperty('--grid-cols-d', state.dense ? '7' : '5');
   renderControls();
 }
 
 async function doLogout(){
-  if(!confirm('確定要登出嗎？（下次需重新輸入密碼）')) return;
+  if(!confirm('確定要登出嗎？（下次開啟需重新輸入密碼）')) return;
   await fetch('/api/auth/logout', {method:'POST'});
   location.href = '/';
 }
@@ -734,9 +742,9 @@ async function refreshStats(){
   const data = await api('/api/stats');
   state.stats = data;
   const roleTag = state.role==='admin' ? '管理員' : (state.role==='editor' ? '家人完整權限' : '家人瀏覽模式');
-  document.getElementById('diskSub').textContent = `${data.total.toLocaleString()} 檔 · 剩餘 ${data.disk_free_human} · ${roleTag}`;
+  document.getElementById('diskSub').textContent = `${data.total.toLocaleString()} 個回憶 · 剩餘 ${data.disk_free_human} · ${roleTag}`;
   const tt = document.getElementById('tabTrashed');
-  tt.innerHTML = data.trashed > 0 ? `待刪暫存 <span class="cnt">${data.trashed}</span>` : '待刪暫存';
+  tt.innerHTML = data.trashed > 0 ? `🗑️ 待刪暫存 <span class="cnt">${data.trashed}</span>` : '🗑️ 待刪暫存';
 }
 
 document.getElementById('subTabs').addEventListener('click', e=>{
@@ -796,21 +804,21 @@ async function renderControls(){
   const box = document.getElementById('controls');
   let leftHtml = '';
   if(state.mode === 'random'){
-    leftHtml = `<button class="pill-btn pill-blue" onclick="loadItems()">✨ 再換一批回憶</button>`;
+    leftHtml = `<button class="pill-btn pill-terra" onclick="loadItems()">☀️ 再換一批回憶</button>`;
   } else if(state.mode === 'onthisday'){
     let mOpts = '';
     for(let m=1; m<=12; m++){
       mOpts += `<option value="${m}" ${m===state.month?'selected':''}>歷年 ${m} 月</option>`;
     }
     leftHtml = `
-      <select class="ios-select" id="selOtdMonth">${mOpts}</select>
-      <button class="pill-btn ${state.otdShuffle?'pill-blue':''}" id="btnOtdShuffle">🎲 隨機抽樣</button>
+      <select class="gh-select" id="selOtdMonth">${mOpts}</select>
+      <button class="pill-btn ${state.otdShuffle?'pill-forest':''}" id="btnOtdShuffle">🌿 隨機抽看</button>
     `;
   } else if(state.mode === 'year'){
     const years = state.stats ? state.stats.years : [];
     if(!state.year && years.length) state.year = years[0].year;
     let yOpts = years.map(y=>`<option value="${y.year}" ${y.year===state.year?'selected':''}>${y.year} 年 (${y.count.toLocaleString()})</option>`).join('');
-    leftHtml = `<select class="ios-select" id="selYear">${yOpts}</select><select class="ios-select" id="selMonth"><option value="">全部月份</option></select>`;
+    leftHtml = `<select class="gh-select" id="selYear">${yOpts}</select><select class="gh-select" id="selMonth"><option value="">全部月份</option></select>`;
   } else if(state.mode === 'feature'){
     const cats = state.stats ? state.stats.feature_categories : [];
     if(!state.category && cats.length) state.category = cats[0].category;
@@ -818,20 +826,20 @@ async function renderControls(){
       const label = c.category.replace('01_相片_依特徵_無日期/','');
       return `<option value="${escHtml(c.category)}" ${c.category===state.category?'selected':''}>${escHtml(label)} (${c.count.toLocaleString()})</option>`;
     }).join('');
-    leftHtml = `<select class="ios-select" id="selCat">${cOpts}</select>`;
+    leftHtml = `<select class="gh-select" id="selCat">${cOpts}</select>`;
   } else if(state.mode === 'trashed'){
     const trCnt = state.stats ? state.stats.trashed : 0;
     const trBytes = state.stats ? state.stats.trashed_bytes : 0;
-    leftHtml = `<button class="pill-btn pill-red-solid" onclick="purgeAllTrash()" ${trCnt===0?'disabled':''}>🔥 一鍵清空待刪 (${trCnt} 檔 · ${fmtSize(trBytes)})</button>`;
+    leftHtml = `<button class="pill-btn pill-clay-solid" onclick="purgeAllTrash()" ${trCnt===0?'disabled':''}>🔥 清空待刪暫存（${trCnt} 檔 · ${fmtSize(trBytes)}）</button>`;
   }
 
-  const selLabel = state.selectMode ? '完成選取' : '選取';
-  const densLabel = state.dense ? '大格' : '密格';
+  const selLabel = state.selectMode ? '✅ 完成勾選' : '☑️ 批次勾選';
+  const densLabel = state.dense ? '大格檢視' : '多格檢視';
   box.innerHTML = `
     <div class="controls-left">${leftHtml}</div>
     <div class="controls-right">
-      <button class="pill-btn" onclick="toggleDensity()" title="切換縮圖密度">${densLabel}</button>
-      <button class="pill-btn ${state.selectMode?'pill-amber':''}" onclick="toggleSelectMode()">${selLabel}</button>
+      <button class="pill-btn" onclick="toggleDensity()">${densLabel}</button>
+      <button class="pill-btn ${state.selectMode?'pill-honey':''}" onclick="toggleSelectMode()">${selLabel}</button>
     </div>
   `;
 
@@ -864,12 +872,12 @@ function renderMemoryHero(){
     return;
   }
   const isOtd = state.mode === 'onthisday';
-  const kicker = isOtd ? `ON THIS DAY · 歷年 ${state.month} 月回憶` : 'FOR YOU · 精選家庭回憶';
-  const title = isOtd ? `${state.month} 月的珍貴時光` : '重溫最美瞬間';
+  const kicker = isOtd ? `🌿 那年今日 · 歷年 ${state.month} 月回憶` : '☀️ 家庭回憶精選';
+  const title = isOtd ? `${state.month} 月的溫暖時光` : '翻開家人的美好瞬間';
   const yrs = state.otdYears || [];
   const sub = isOtd
-    ? (yrs.length ? `橫跨 ${yrs[yrs.length-1]}–${yrs[0]}（${yrs.length} 個年份 · 共 ${state.total.toLocaleString()} 檔）` : `共 ${state.total.toLocaleString()} 檔回憶`)
-    : `從 ${(state.stats?state.stats.photos:0).toLocaleString()} 張相片中為你隨機精選`;
+    ? (yrs.length ? `橫跨 ${yrs[yrs.length-1]}–${yrs[0]}（${yrs.length} 個年份 · 共 ${state.total.toLocaleString()} 張）` : `共 ${state.total.toLocaleString()} 張回憶`)
+    : `從 ${(state.stats?state.stats.photos:0).toLocaleString()} 張珍藏照片中為你隨機挑選`;
 
   hero.innerHTML = `
     <img class="hero-bg" src="/media/raw/${firstPhoto.id}" alt="">
@@ -879,8 +887,8 @@ function renderMemoryHero(){
       <div class="hero-row">
         <div class="hero-sub">${escHtml(sub)}</div>
         <div class="hero-btns">
-          <button class="hero-play" onclick="event.stopPropagation();startSlideshowFrom(0)">▶ 幻燈片</button>
-          <button class="hero-glass" onclick="event.stopPropagation();loadItems()">✨ 換一批</button>
+          <button class="hero-play" onclick="event.stopPropagation();startSlideshowFrom(0)">▶ 幻燈片播放</button>
+          <button class="hero-glass" onclick="event.stopPropagation();loadItems()">☀️ 換一批</button>
         </div>
       </div>
     </div>
@@ -918,18 +926,18 @@ function selectAllPage(){
 }
 function updateBatchBar(){
   const n = state.selectedIds.size;
-  document.getElementById('batchCount').textContent = `已選 ${n} 張`;
+  document.getElementById('batchCount').textContent = `已勾選 ${n} 張`;
   const act = document.getElementById('batchActions');
   if(state.mode === 'trashed'){
     act.innerHTML = `
-      <button class="pill-btn pill-green" style="padding:5px 11px;font-size:12px;" onclick="runBatch('restore')" ${n===0?'disabled':''}>↩️ 還原</button>
-      <button class="pill-btn pill-red-solid" style="padding:5px 11px;font-size:12px;" onclick="runBatch('purge')" ${n===0?'disabled':''}>🔥 永久刪除</button>
+      <button class="pill-btn pill-forest" style="padding:6px 12px;font-size:13px;" onclick="runBatch('restore')" ${n===0?'disabled':''}>↩️ 放回原位</button>
+      <button class="pill-btn pill-clay-solid" style="padding:6px 12px;font-size:13px;" onclick="runBatch('purge')" ${n===0?'disabled':''}>🔥 永久刪除</button>
     `;
   } else {
-    const delBtn = state.canDelete ? `<button class="pill-btn pill-red" style="padding:5px 11px;font-size:12px;" onclick="runBatch('trash')" ${n===0?'disabled':''}>待刪</button>` : '';
+    const delBtn = state.canDelete ? `<button class="pill-btn pill-clay" style="padding:6px 12px;font-size:13px;" onclick="runBatch('trash')" ${n===0?'disabled':''}>🗑️ 先移待刪</button>` : '';
     act.innerHTML = `
-      <button class="pill-btn pill-blue" style="padding:5px 11px;font-size:12px;" onclick="runBatch('favorite')" ${n===0?'disabled':''}>❤️ 收藏</button>
-      <button class="pill-btn" style="padding:5px 11px;font-size:12px;" onclick="runBatch('unfavorite')" ${n===0?'disabled':''}>取消收藏</button>
+      <button class="pill-btn pill-rose" style="padding:6px 12px;font-size:13px;" onclick="runBatch('favorite')" ${n===0?'disabled':''}>❤️ 加最愛</button>
+      <button class="pill-btn" style="padding:6px 12px;font-size:13px;" onclick="runBatch('unfavorite')" ${n===0?'disabled':''}>取消最愛</button>
       ${delBtn}
     `;
   }
@@ -947,38 +955,34 @@ function renderGridSelection(){
 async function runBatch(action){
   const ids = Array.from(state.selectedIds);
   if(!ids.length) return;
-  if(action === 'purge' && !confirm(`確定要「永久刪除」選取的 ${ids.length} 個檔案嗎？此動作無法還原！`)) return;
+  if(action === 'purge' && !confirm(`確定要永久刪除勾選的 ${ids.length} 個檔案嗎？刪除後無法復原喔！`)) return;
   const r = await api('/api/batch', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({action, ids})
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action, ids})
   });
   if(!r.ok){ toast('⚠️ '+(r.error||'操作失敗')); return; }
   const m = {
-    favorite:`❤️ 已收藏 ${r.processed} 項`,
-    unfavorite:`🤍 已取消收藏 ${r.processed} 項`,
-    trash:`🗑️ 已移至待刪暫存區 ${r.processed} 項`,
-    restore:`↩️ 已還原 ${r.processed} 項`,
-    purge:`🔥 已永久刪除 ${r.processed} 項，釋放 ${r.freed_human}`
+    favorite:`❤️ 已把 ${r.processed} 張收進最愛`,
+    unfavorite:`🤍 已從最愛移除 ${r.processed} 張`,
+    trash:`🗑️ 已先移至待刪暫存區 ${r.processed} 張`,
+    restore:`↩️ 已放回原相簿 ${r.processed} 張`,
+    purge:`🔥 已永久刪除 ${r.processed} 張，釋放 ${r.freed_human}`
   };
   toast(m[action] || '✅ 操作完成');
   state.selectedIds.clear();
   updateBatchBar();
-  await refreshStats();
-  await renderControls();
-  await loadItems();
+  await refreshStats(); await renderControls(); await loadItems();
 }
 
 async function purgeAllTrash(){
   const trCnt = state.stats ? state.stats.trashed : 0;
   const trBytes = state.stats ? state.stats.trashed_bytes : 0;
   if(trCnt === 0) return;
-  if(!confirm(`⚠️ 確定要永久清空全部 ${trCnt} 個待刪檔案（${fmtSize(trBytes)}）嗎？`)) return;
-  if(!confirm(`最後確認：刪除後無法復原，確定清空並釋放 ${fmtSize(trBytes)}？`)) return;
+  if(!confirm(`確定要永久清空全部 ${trCnt} 個待刪檔案（共 ${fmtSize(trBytes)}）嗎？`)) return;
+  if(!confirm(`最後確認一次：清空後無法復原，確定釋放 ${fmtSize(trBytes)} 空間嗎？`)) return;
   const r = await api('/api/trash/purge', {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({all:true})
   });
-  toast(`🔥 已清空 ${r.purged} 檔，釋放 ${r.freed_human}`);
+  toast(`🔥 已清空 ${r.purged} 個檔案，釋放 ${r.freed_human} 空間`);
   await refreshStats(); await renderControls(); await loadItems();
 }
 
@@ -995,9 +999,9 @@ async function loadItems(){
 
   renderMemoryHero();
 
-  let leftMeta = `共 ${state.total.toLocaleString()} 個項目`;
+  let leftMeta = `共 ${state.total.toLocaleString()} 張回憶`;
   if(state.q) leftMeta += ` · 搜尋「${escHtml(state.q)}」`;
-  document.getElementById('metaBar').innerHTML = `<span>${leftMeta}</span><span>${state.selectMode ? '點選照片勾選' : '點擊檢視全螢幕大圖'}</span>`;
+  document.getElementById('metaBar').innerHTML = `<span>${leftMeta}</span><span>${state.selectMode ? '點照片勾選或取消' : '點照片放大欣賞（支援左右滑動）'}</span>`;
 
   const grid = document.getElementById('grid');
   grid.innerHTML = state.items.map((it, idx)=>{
@@ -1010,14 +1014,14 @@ async function loadItems(){
       ? `<div class="video-ph"><div class="play-orb"><svg class="ic ic-fill" viewBox="0 0 24 24"><polygon points="8 5 19 12 8 19 8 5"/></svg></div><span class="video-sz">${fmtSize(it.size)}</span></div>`
       : `<img loading="lazy" src="/media/thumb/${it.id}" alt="">`;
     return `<div class="tile ${selCls}" data-id="${it.id}" onclick="onTileClick(${idx})"><div class="sel-ring">${selMark}</div>${body}<div class="tile-scrim"></div><div class="tag">${escHtml(label)}</div>${fav}${exact}</div>`;
-  }).join('') || `<div class="empty-box"><svg class="ic" style="width:40px;height:40px;opacity:.45" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><div>這個分類或搜尋條件目前沒有項目</div></div>`;
+  }).join('') || `<div class="empty-box">🌿 這裡目前沒有符合條件的照片喔</div>`;
 
   const isRandomMode = (state.mode==='random' && !state.q) || (state.mode==='onthisday' && state.otdShuffle);
   const page = Math.floor(state.offset / state.limit) + 1;
   const pages = Math.max(1, Math.ceil(state.total / state.limit));
-  document.getElementById('pageInfo').textContent = isRandomMode ? '隨機探索模式' : `第 ${page} / ${pages} 頁`;
+  document.getElementById('pageInfo').textContent = isRandomMode ? '隨機回憶模式' : `第 ${page} / ${pages} 頁`;
   document.getElementById('prevPage').disabled = isRandomMode || state.offset <= 0;
-  document.getElementById('nextPage').textContent = isRandomMode ? '✨ 換一批' : '下一頁 ▶';
+  document.getElementById('nextPage').textContent = isRandomMode ? '☀️ 再換一批' : '下一頁 ▶';
   document.getElementById('nextPage').disabled = !isRandomMode && (state.offset + state.limit >= state.total);
 }
 
@@ -1027,8 +1031,7 @@ function onTileClick(idx){
   if(state.selectMode){
     if(state.selectedIds.has(it.id)) state.selectedIds.delete(it.id);
     else state.selectedIds.add(it.id);
-    updateBatchBar();
-    renderGridSelection();
+    updateBatchBar(); renderGridSelection();
     return;
   }
   openLb(idx);
@@ -1043,7 +1046,7 @@ document.getElementById('nextPage').onclick = ()=>{
   else { state.offset+=state.limit; loadItems(); window.scrollTo({top:0,behavior:'smooth'}); }
 };
 
-/* --- Immersive Apple Photos Lightbox --- */
+/* --- Lightbox --- */
 function preloadNeighbors(idx){
   for(const d of [-1, 1]){
     const it = state.items[idx + d];
@@ -1060,7 +1063,7 @@ function openLb(idx){
   lb.classList.add('open');
   lb.classList.remove('chrome-hidden');
   document.getElementById('lbDate').textContent = fmtHumanYm(it.exif_ym, it.exif_year);
-  document.getElementById('lbSub').textContent = `${it.camera_model || '相簿珍藏'} · ${fmtSize(it.size)}`;
+  document.getElementById('lbSub').textContent = `${it.camera_model || '家庭珍藏相片'} · ${fmtSize(it.size)}`;
   document.getElementById('lbCounter').textContent = `${idx + 1} / ${state.items.length}`;
 
   const stage = document.getElementById('lbStage');
@@ -1068,37 +1071,37 @@ function openLb(idx){
     ? `<video controls autoplay playsinline src="/media/raw/${it.id}"></video>`
     : `<img id="lbMediaEl" src="/media/raw/${it.id}" alt="">`;
   stage.innerHTML = `
-    <button class="lb-arrow prev lb-hud" onclick="event.stopPropagation();navLb(-1)" ${idx<=0?'style="opacity:.25"':''}>‹</button>
+    <button class="lb-arrow prev lb-hud" onclick="event.stopPropagation();navLb(-1)" ${idx<=0?'style="opacity:.3"':''}>‹</button>
     ${mediaHtml}
-    <button class="lb-arrow next lb-hud" onclick="event.stopPropagation();navLb(1)" ${idx>=state.items.length-1?'style="opacity:.25"':''}>›</button>
+    <button class="lb-arrow next lb-hud" onclick="event.stopPropagation();navLb(1)" ${idx>=state.items.length-1?'style="opacity:.3"':''}>›</button>
   `;
 
   document.getElementById('infoSheet').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <b style="font-size:15px;">相片詳細資訊</b>
-      <button class="icon-btn" style="width:28px;height:28px;" onclick="toggleInfoSheet(false)">✕</button>
+      <b style="font-size:15px;">🌿 相片小檔案</b>
+      <button class="icon-btn" style="width:30px;height:30px;" onclick="toggleInfoSheet(false)">✕</button>
     </div>
-    <div class="info-row"><span class="info-k">拍攝年月</span><span class="info-v">${escHtml(fmtHumanYm(it.exif_ym, it.exif_year))}</span></div>
-    <div class="info-row"><span class="info-k">相機型號</span><span class="info-v">${escHtml(it.camera_model || '未記錄')}</span></div>
-    <div class="info-row"><span class="info-k">解析度</span><span class="info-v">${it.width||'?'} × ${it.height||'?'}</span></div>
+    <div class="info-row"><span class="info-k">拍攝時間</span><span class="info-v">${escHtml(fmtHumanYm(it.exif_ym, it.exif_year))}</span></div>
+    <div class="info-row"><span class="info-k">拍攝相機</span><span class="info-v">${escHtml(it.camera_model || '未記錄')}</span></div>
+    <div class="info-row"><span class="info-k">相片尺寸</span><span class="info-v">${it.width||'?'} × ${it.height||'?'}</span></div>
     <div class="info-row"><span class="info-k">檔案大小</span><span class="info-v">${fmtSize(it.size)}</span></div>
-    <div class="info-row"><span class="info-k">NAS 路徑</span><span class="info-v" style="font-size:11px;color:var(--text-2);">${escHtml(it.rel_path)}</span></div>
+    <div class="info-row"><span class="info-k">存放位置</span><span class="info-v" style="font-size:12px;color:var(--ink-2);">${escHtml(it.rel_path)}</span></div>
   `;
   toggleInfoSheet(false);
 
   const trashBtns = !state.canDelete ? '' : (
     it.trashed
-      ? `<button class="lb-btn" style="color:var(--green)" onclick="doRestore(${it.id})">↩️ 還原</button>
+      ? `<button class="lb-btn" style="color:var(--forest)" onclick="doRestore(${it.id})">↩️ 放回原位</button>
          <button class="lb-btn danger" onclick="doPurgeOne(${it.id})">🔥 永久刪除</button>`
       : `<button class="lb-btn danger" onclick="doTrash(${it.id})">🗑️ 待刪</button>`
   );
   const playCls = state.slideshowTimer ? 'playing' : '';
   const playLbl = state.slideshowTimer ? '⏸ 暫停' : '▶ 幻燈片';
   document.getElementById('lbActions').innerHTML = `
-    <button class="lb-btn ${it.favorite?'fav-on':''}" onclick="doFav(${it.id})">${it.favorite?'❤️ 已收藏':'🤍 收藏'}</button>
+    <button class="lb-btn ${it.favorite?'fav-on':''}" onclick="doFav(${it.id})">${it.favorite?'❤️ 已是最愛':'🤍 加最愛'}</button>
     <button class="lb-btn" onclick="toggleInfoSheet()">ⓘ 資訊</button>
     <button class="lb-btn ${playCls}" onclick="toggleSlideshow()">${playLbl}</button>
-    <a class="lb-btn" href="/media/raw/${it.id}?download=1">⬇️ 原檔</a>
+    <a class="lb-btn" href="/media/raw/${it.id}?download=1">⬇️ 下載</a>
     ${trashBtns}
   `;
   preloadNeighbors(idx);
@@ -1113,27 +1116,24 @@ function stopSlideshow(){
 }
 function startSlideshowFrom(idx){
   if(!state.items.length) return;
-  openLb(idx);
-  toggleSlideshow(true);
+  openLb(idx); toggleSlideshow(true);
 }
 function toggleSlideshow(forceOn){
   if(state.slideshowTimer && !forceOn){
-    stopSlideshow();
-    toast('⏸ 已暫停幻燈片');
+    stopSlideshow(); toast('⏸ 已暫停幻燈片');
     if(state.curIdx >= 0) openLb(state.curIdx);
     return;
   }
   stopSlideshow();
-  toast('▶ 幻燈片播放中（每 4 秒切換）');
+  toast('▶ 溫暖幻燈片播放中（每 4 秒自動換張）');
   state.slideshowTimer = setInterval(()=>{
     if(state.curIdx + 1 < state.items.length) openLb(state.curIdx + 1);
-    else { stopSlideshow(); toast('✅ 本頁幻燈片播放完畢'); openLb(state.curIdx); }
+    else { stopSlideshow(); toast('🌿 本頁回憶欣賞完畢'); openLb(state.curIdx); }
   }, 4000);
   if(state.curIdx >= 0) openLb(state.curIdx);
 }
 function closeLb(){
-  stopSlideshow();
-  toggleInfoSheet(false);
+  stopSlideshow(); toggleInfoSheet(false);
   document.getElementById('lbStage').innerHTML = '';
   document.getElementById('lightbox').classList.remove('open');
   state.curIdx = -1;
@@ -1141,10 +1141,9 @@ function closeLb(){
 function navLb(delta){
   const n = state.curIdx + delta;
   if(n >= 0 && n < state.items.length) openLb(n);
-  else toast(delta > 0 ? '已是本頁最後一張' : '已是本頁第一張');
+  else toast(delta > 0 ? '已是本頁最後一張囉' : '已是本頁第一張囉');
 }
 
-// 燈箱手勢：單擊隱藏介面、雙擊放大、左右滑動切圖、下滑關閉
 (function bindLightboxGestures(){
   const stage = document.getElementById('lbStage');
   const lb = document.getElementById('lightbox');
@@ -1155,8 +1154,7 @@ function navLb(delta){
   }, {passive:true});
   stage.addEventListener('touchmove', e=>{
     if(!tracking || e.touches.length !== 1 || state.zoomed) return;
-    dx = e.touches[0].clientX - sx;
-    dy = e.touches[0].clientY - sy;
+    dx = e.touches[0].clientX - sx; dy = e.touches[0].clientY - sy;
     const el = document.getElementById('lbMediaEl');
     if(!el) return;
     if(Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 10){
@@ -1166,23 +1164,17 @@ function navLb(delta){
       el.style.transition = 'none';
       const sc = Math.max(0.75, 1 - dy / 520);
       el.style.transform = `translateY(${dy * 0.65}px) scale(${sc})`;
-      lb.style.background = `rgba(0,0,0,${Math.max(0.25, 1 - dy / 340)})`;
+      lb.style.background = `rgba(29,24,20,${Math.max(0.28, 1 - dy / 340)})`;
     }
   }, {passive:true});
   stage.addEventListener('touchend', e=>{
     if(!tracking) return;
     tracking = false;
-    lb.style.background = '#000000';
+    lb.style.background = '#1d1814';
     const el = document.getElementById('lbMediaEl');
     if(el){ el.style.transition = 'transform .18s ease-out'; el.style.transform = state.zoomed ? 'scale(2.1)' : 'none'; }
-    if(!state.zoomed && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.15){
-      navLb(dx < 0 ? 1 : -1);
-      return;
-    }
-    if(!state.zoomed && dy >= 95 && Math.abs(dy) > Math.abs(dx) * 1.3){
-      closeLb();
-      return;
-    }
+    if(!state.zoomed && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.15){ navLb(dx < 0 ? 1 : -1); return; }
+    if(!state.zoomed && dy >= 95 && Math.abs(dy) > Math.abs(dx) * 1.3){ closeLb(); return; }
     if(Math.abs(dx) < 10 && Math.abs(dy) < 10 && e.target.tagName !== 'VIDEO' && e.target.tagName !== 'BUTTON'){
       const now = Date.now();
       if(now - lastTap < 280 && el){
@@ -1196,9 +1188,7 @@ function navLb(delta){
     }
   }, {passive:true});
   stage.addEventListener('click', e=>{
-    if(e.target === stage || e.target.id === 'lbMediaEl'){
-      if(state.infoOpen) toggleInfoSheet(false);
-    }
+    if(e.target === stage || e.target.id === 'lbMediaEl'){ if(state.infoOpen) toggleInfoSheet(false); }
   });
 })();
 
@@ -1215,33 +1205,31 @@ document.addEventListener('keydown', e=>{
 async function doFav(id){
   const r = await api('/api/favorite/'+id, {method:'POST'});
   if(state.items[state.curIdx]) state.items[state.curIdx].favorite = r.favorite;
-  toast(r.favorite ? '❤️ 已加入收藏' : '🤍 已取消收藏');
-  openLb(state.curIdx);
-  loadItems();
+  toast(r.favorite ? '❤️ 已收進我的最愛' : '🤍 已從最愛移除');
+  openLb(state.curIdx); loadItems();
 }
 async function doTrash(id){
   const r = await api('/api/trash/'+id, {method:'POST'});
-  toast(r.ok ? '🗑️ 已移至待刪暫存區（可還原）' : '⚠️ '+r.message);
+  toast(r.ok ? '🗑️ 已先移至待刪暫存區（隨時可放回）' : '⚠️ '+r.message);
   closeLb(); await refreshStats(); await loadItems();
 }
 async function doRestore(id){
   const r = await api('/api/restore/'+id, {method:'POST'});
-  toast(r.ok ? '↩️ 已還原回原相簿' : '⚠️ '+r.message);
+  toast(r.ok ? '↩️ 已放回原本的相簿囉' : '⚠️ '+r.message);
   closeLb(); await refreshStats(); await renderControls(); await loadItems();
 }
 async function doPurgeOne(id){
-  if(!confirm('⚠️ 確定要永久刪除這張檔案嗎？此動作無法還原！')) return;
+  if(!confirm('確定要永久刪除這張檔案嗎？刪除後無法復原喔！')) return;
   const r = await api('/api/purge/'+id, {method:'POST'});
   toast(r.ok ? `🔥 已永久刪除（釋放 ${r.freed_human}）` : '⚠️ '+r.message);
   closeLb(); await refreshStats(); await renderControls(); await loadItems();
 }
 
-// 手機直傳備份
 document.getElementById('uploadInput').addEventListener('change', async e=>{
   const files = Array.from(e.target.files || []);
   if(!files.length) return;
   let ok=0, dup=0, err=0;
-  toast(`📤 正在備份 ${files.length} 個檔案...`);
+  toast(`☁️ 正在把 ${files.length} 個檔案存進家裡 NAS...`);
   for(const f of files){
     try{
       const r = await fetch('/api/upload?filename='+encodeURIComponent(f.name), { method:'POST', body:f });
@@ -1252,7 +1240,7 @@ document.getElementById('uploadInput').addEventListener('change', async e=>{
     }catch(_){ err++; }
   }
   e.target.value = '';
-  toast(`✅ 備份完成：新增 ${ok} 檔・略過重複 ${dup} 檔`+(err?`・失敗 ${err}`:''));
+  toast(`✅ 存檔完成：新增 ${ok} 檔 · 略過重複 ${dup} 檔`+(err?` · 失敗 ${err}`:''));
   await refreshStats();
   if(state.mode==='recent' || state.mode==='backup') selectTab(state.mode, false);
 });
@@ -1266,129 +1254,127 @@ async function renderBackupPanel(){
   const st = state.stats || {total:0,photos:0,videos:0,favorites:0,trashed:0,total_bytes:0,disk_free_bytes:0,disk_total_bytes:1,disk_free_human:'-'};
   const usedPct = st.disk_total_bytes > 0 ? Math.min(98, Math.max(2, Math.round(((st.disk_total_bytes - st.disk_free_bytes) / st.disk_total_bytes) * 100))) : 10;
 
-  const roleMap = {admin:'👑 管理員', editor:'⭐ 家人（完整權限）', viewer:'👀 家人（瀏覽＋備份）'};
-  const stMap = {approved:'✅ 已授權', pending:'⏳ 待審核', revoked:'🚫 已停權'};
+  const roleMap = {admin:'👑 管理員', editor:'⭐ 家人（可協助整理）', viewer:'🌿 家人（看照片＋傳照片）'};
+  const stMap = {approved:'✅ 已通過授權', pending:'⏳ 等待同意', revoked:'🚫 目前未開放'};
   const famRows = (famData.users || []).map(u=>{
     const avatar = u.picture_url
-      ? `<img src="${escHtml(u.picture_url)}" style="width:38px;height:38px;border-radius:50%;object-fit:cover;">`
-      : `<div style="width:38px;height:38px;border-radius:50%;background:var(--surface-2);display:flex;align-items:center;justify-content:center;font-size:17px;">👤</div>`;
+      ? `<img src="${escHtml(u.picture_url)}" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid #fff;">`
+      : `<div style="width:40px;height:40px;border-radius:50%;background:var(--parchment);display:flex;align-items:center;justify-content:center;font-size:18px;">👤</div>`;
     let btns = '';
     if(u.role === 'admin'){
-      btns = `<span class="pill-btn" style="padding:4px 10px;font-size:11px;cursor:default;">最高管理員</span>`;
+      btns = `<span class="pill-btn" style="padding:5px 12px;font-size:12px;cursor:default;background:var(--meadow);color:var(--forest-deep);">最高管理員</span>`;
     } else if(u.status === 'pending'){
-      btns = `<button class="pill-btn pill-green" style="padding:5px 10px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','viewer')">✅ 核准(瀏覽)</button>
-              <button class="pill-btn pill-blue" style="padding:5px 10px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','editor')">⭐ 完整</button>
-              <button class="pill-btn pill-red" style="padding:5px 10px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','revoked','viewer')">拒絕</button>`;
+      btns = `<button class="pill-btn pill-forest" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','viewer')">✅ 同意(看+傳)</button>
+              <button class="pill-btn pill-teal" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','editor')">⭐ 完整</button>
+              <button class="pill-btn pill-clay" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','revoked','viewer')">暫不開放</button>`;
     } else if(u.status === 'approved'){
       const nxtRole = u.role === 'viewer' ? 'editor' : 'viewer';
-      const nxtLbl = u.role === 'viewer' ? '⭐ 升完整' : '👀 改僅瀏覽';
-      btns = `<button class="pill-btn" style="padding:5px 10px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','${nxtRole}')">${nxtLbl}</button>
-              <button class="pill-btn pill-red" style="padding:5px 10px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','revoked','${escHtml(u.role)}')">停用</button>`;
+      const nxtLbl = u.role === 'viewer' ? '⭐ 升完整' : '🌿 改看+傳';
+      btns = `<button class="pill-btn" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','${nxtRole}')">${nxtLbl}</button>
+              <button class="pill-btn pill-clay" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','revoked','${escHtml(u.role)}')">暫停權限</button>`;
     } else {
-      btns = `<button class="pill-btn pill-green" style="padding:5px 10px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','viewer')">↩️ 重新授權</button>`;
+      btns = `<button class="pill-btn pill-forest" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','viewer')">↩️ 重新開放</button>`;
     }
     return `<div class="kv" style="flex-wrap:wrap;">
-      <div style="display:flex;align-items:center;gap:11px;">
+      <div style="display:flex;align-items:center;gap:12px;">
         ${avatar}
         <div>
-          <div style="font-weight:600;font-size:14px;">${escHtml(u.display_name || '未命名成員')}</div>
-          <div style="font-size:11px;color:var(--text-3);">${stMap[u.status]||u.status} · ${roleMap[u.role]||u.role}</div>
+          <div style="font-weight:700;font-size:15px;">${escHtml(u.display_name || '家人')}</div>
+          <div style="font-size:12px;color:var(--ink-2);">${stMap[u.status]||u.status} · ${roleMap[u.role]||u.role}</div>
         </div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">${btns}</div>
     </div>`;
-  }).join('') || '<div style="color:var(--text-3);font-size:13px;padding:6px 0;">尚無其他成員申請（家人加入 LINE 官方帳號後將自動顯示於此）</div>';
+  }).join('') || '<div style="color:var(--ink-2);font-size:14px;padding:6px 0;">尚無其他家人申請（家人加入 LINE 官方帳號後會自動顯示在這裡）</div>';
 
   const runsHtml = (d.recent_runs || []).map(r=>
-    `<div class="kv"><span>${escHtml(r.run_at)} · ${escHtml(r.source)}</span><span style="color:var(--text-2)">+${r.archived_photos}照 / +${r.archived_videos}影 / 略過${r.duplicates}</span></div>`
-  ).join('') || '<div style="color:var(--text-3);font-size:13px;">尚無自動備份紀錄</div>';
+    `<div class="kv"><span>${escHtml(r.run_at)} · ${escHtml(r.source)}</span><span style="color:var(--ink-2);font-weight:600;">+${r.archived_photos}照 / +${r.archived_videos}影 / 略過${r.duplicates}</span></div>`
+  ).join('') || '<div style="color:var(--ink-2);font-size:14px;">尚無自動備份紀錄</div>';
 
   const srcMap = {
     custom_file: '✅ 自訂加密密碼（PBKDF2-SHA256）',
     env_web_password: '✅ 獨立登入密碼（.env）',
-    fallback_access_token: '⚠️ 沿用預設 Token',
+    fallback_access_token: '⚠️ 沿用預設金鑰',
     disabled: '未啟用'
   };
 
   document.getElementById('backupPanel').innerHTML = `
-    <div class="sec-title">NAS 儲存空間總覽</div>
-    <div class="ios-card">
+    <div class="sec-title">🏡 家裡 NAS 空間總覽</div>
+    <div class="gh-card">
       <div style="display:flex;justify-content:space-between;align-items:baseline;">
-        <b style="font-size:16px;">QNAP TS-131P 主資料區</b>
-        <span style="font-size:13px;color:var(--green);font-weight:600;">剩餘 ${escHtml(st.disk_free_human)}</span>
+        <b style="font-size:17px;">QNAP TS-131P 主硬碟</b>
+        <span style="font-size:14px;color:var(--forest);font-weight:700;">剩餘 ${escHtml(st.disk_free_human)}</span>
       </div>
       <div class="storage-bar"><div class="storage-fill" style="width:${usedPct}%"></div></div>
-      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-3);">
+      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--ink-2);">
         <span>已使用 ${usedPct}%（相簿佔用 ${fmtSize(st.total_bytes)}）</span>
         <span>總容量 ${fmtSize(st.disk_total_bytes)}</span>
       </div>
       <div class="bento-4">
-        <div class="bento-stat"><div class="k">📷 相片正本</div><div class="v">${st.photos.toLocaleString()}</div></div>
-        <div class="bento-stat"><div class="k">🎬 影片正本</div><div class="v" style="color:#64d2ff">${st.videos.toLocaleString()}</div></div>
-        <div class="bento-stat"><div class="k">❤️ 已收藏</div><div class="v" style="color:var(--pink)">${st.favorites.toLocaleString()}</div></div>
-        <div class="bento-stat"><div class="k">🗑️ 待刪暫存</div><div class="v" style="color:var(--orange)">${st.trashed.toLocaleString()}</div></div>
+        <div class="bento-stat"><div class="k">📷 珍藏相片</div><div class="v">${st.photos.toLocaleString()}</div></div>
+        <div class="bento-stat"><div class="k">🎬 家庭影片</div><div class="v" style="color:var(--teal)">${st.videos.toLocaleString()}</div></div>
+        <div class="bento-stat"><div class="k">❤️ 我的最愛</div><div class="v" style="color:var(--rose)">${st.favorites.toLocaleString()}</div></div>
+        <div class="bento-stat"><div class="k">🗑️ 待刪暫存</div><div class="v" style="color:var(--honey)">${st.trashed.toLocaleString()}</div></div>
       </div>
     </div>
 
-    <div class="sec-title">家庭共享與 LINE 授權管理</div>
-    <div class="ios-card">
-      <p style="font-size:12px;color:var(--text-3);margin:0 0 10px;line-height:1.5;">
-        家人加入 LINE 官方帳號後將自動送出審核請求，核准後即可共用回憶並傳圖備份；停用將立即中斷 LINE 與網頁連線。
+    <div class="sec-title">👨‍👩‍👧‍👦 家人授權與成員管理</div>
+    <div class="gh-card">
+      <p style="font-size:13px;color:var(--ink-2);margin:0 0 10px;line-height:1.55;">
+        家人加入 LINE 官方帳號後會自動通知你審核；停用權限後會立刻中斷對方的 LINE 與網頁存取。
       </p>
       ${famRows}
     </div>
 
-    <div class="sec-title">帳號與密碼安全</div>
-    <div class="ios-card">
-      <div class="kv"><span>帳密分離保護</span><b style="color:var(--green)">${authSt.separated ? '✅ 已分離（改密碼不影響自動備份）' : '⚠️ 未分離'}</b></div>
+    <div class="sec-title">🔒 帳號與密碼安全</div>
+    <div class="gh-card">
+      <div class="kv"><span>帳密分離保護</span><b style="color:var(--forest)">${authSt.separated ? '✅ 已分離（改密碼不影響自動備份）' : '⚠️ 未分離'}</b></div>
       <div class="kv"><span>目前密碼機制</span><span>${srcMap[authSt.password_source] || authSt.password_source}</span></div>
       <div class="kv"><span>防暴力破解</span><span>10 分鐘失敗 10 次自動鎖定</span></div>
       <form style="margin-top:14px;" onsubmit="submitPasswordChange(event)">
-        <div class="form-row"><label>目前登入密碼</label><input class="ios-input" id="curPw" type="password" autocomplete="current-password" placeholder="輸入目前密碼" required></div>
-        <div class="form-row"><label>新自訂密碼（至少 6 碼）</label><input class="ios-input" id="newPw" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="輸入新密碼" required></div>
-        <div class="form-row"><label>再次確認新密碼</label><input class="ios-input" id="cfmPw" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="再輸入一次新密碼" required></div>
+        <div class="form-row"><label>目前登入密碼</label><input class="gh-input" id="curPw" type="password" autocomplete="current-password" placeholder="輸入目前密碼" required></div>
+        <div class="form-row"><label>新自訂密碼（至少 6 碼）</label><input class="gh-input" id="newPw" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="輸入你想設定的新密碼" required></div>
+        <div class="form-row"><label>再確認一次新密碼</label><input class="gh-input" id="cfmPw" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="再輸入一次新密碼" required></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
-          <button type="submit" class="pill-btn pill-blue">💾 更新登入密碼</button>
+          <button type="submit" class="pill-btn pill-forest">💾 更新登入密碼</button>
           <button type="button" class="pill-btn" onclick="togglePwVis()">👁️ 顯示／隱藏</button>
         </div>
       </form>
     </div>
 
-    <div class="sec-title">iPhone 捷徑全自動備份與 LINE 狀態</div>
-    <div class="ios-card">
-      <div class="kv"><span>LINE Bot 狀態</span><b style="color:${d.line_configured?'var(--green)':'var(--orange)'}">${d.line_configured ? '✅ 已連線啟用' : '⏳ 未設定'}</b></div>
-      <div class="kv"><span>背景收件匣待處理</span><b>${d.inbox_pending} 檔（每 ${Math.round(d.interval_seconds/60)} 分鐘自動掃描）</b></div>
+    <div class="sec-title">☁️ iPhone 自動備份與 LINE 狀態</div>
+    <div class="gh-card">
+      <div class="kv"><span>LINE 小幫手連線</span><b style="color:${d.line_configured?'var(--forest)':'var(--honey)'}">${d.line_configured ? '✅ 已連線啟用' : '⏳ 尚未設定'}</b></div>
+      <div class="kv"><span>待歸檔新照片</span><b>${d.inbox_pending} 檔（每 ${Math.round(d.interval_seconds/60)} 分鐘自動整理）</b></div>
       <div class="kv" style="flex-direction:column;align-items:stretch;gap:6px;">
-        <span style="color:var(--text-2)">🔗 iPhone 捷徑自動同步網址（POST 檔案）</span>
+        <span style="color:var(--ink-2);font-weight:600;">🔗 iPhone 捷徑自動備份網址（POST 檔案）</span>
         <div style="display:flex;gap:6px;">
-          <input class="ios-input" readonly value="${escHtml(d.auto_sync_url)}" style="font-size:11px;padding:8px 10px;color:#93c5fd;">
-          <button class="pill-btn pill-blue" onclick="copyText('${escHtml(d.auto_sync_url)}')">複製</button>
+          <input class="gh-input" readonly value="${escHtml(d.auto_sync_url)}" style="font-size:12px;padding:8px 10px;color:var(--teal);">
+          <button class="pill-btn pill-teal" onclick="copyText('${escHtml(d.auto_sync_url)}')">複製</button>
         </div>
       </div>
       <div class="kv" style="flex-direction:column;align-items:stretch;gap:6px;">
-        <span style="color:var(--text-2)">🔔 完成通知網址（POST 觸發 LINE 結報）</span>
+        <span style="color:var(--ink-2);font-weight:600;">🔔 完成通知網址（POST 觸發 LINE 結報）</span>
         <div style="display:flex;gap:6px;">
-          <input class="ios-input" readonly value="${escHtml(d.auto_sync_finish_url)}" style="font-size:11px;padding:8px 10px;color:#86efac;">
-          <button class="pill-btn pill-green" onclick="copyText('${escHtml(d.auto_sync_finish_url)}')">複製</button>
+          <input class="gh-input" readonly value="${escHtml(d.auto_sync_finish_url)}" style="font-size:12px;padding:8px 10px;color:var(--forest);">
+          <button class="pill-btn pill-forest" onclick="copyText('${escHtml(d.auto_sync_finish_url)}')">複製</button>
         </div>
       </div>
       <div style="margin-top:12px;">
-        <button class="pill-btn pill-blue" onclick="triggerBackup()">🚀 立即掃描歸檔 Mobile_Inbox</button>
+        <button class="pill-btn pill-forest" onclick="triggerBackup()">☁️ 幫我把新照片立即歸檔</button>
       </div>
     </div>
 
-    <div class="sec-title">最近備份紀錄</div>
-    <div class="ios-card">${runsHtml}</div>
+    <div class="sec-title">🕒 最近備份紀錄</div>
+    <div class="gh-card">${runsHtml}</div>
   `;
 }
 
 async function updateFamilyUser(userId, status, role){
   const r = await api('/api/line/users/update', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({user_id: userId, status, role})
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({user_id: userId, status, role})
   });
-  toast(r.ok ? '✅ 已更新成員權限' : '⚠️ '+(r.error||'更新失敗'));
+  toast(r.ok ? '✅ 已更新家人權限' : '⚠️ '+(r.error||'更新失敗'));
   await renderBackupPanel();
 }
 function togglePwVis(){
@@ -1402,10 +1388,9 @@ async function submitPasswordChange(ev){
   const cur = document.getElementById('curPw').value;
   const nw = document.getElementById('newPw').value;
   const cf = document.getElementById('cfmPw').value;
-  if(nw !== cf){ toast('❌ 兩次輸入的新密碼不一致'); return; }
+  if(nw !== cf){ toast('❌ 兩次輸入的新密碼不一致喔'); return; }
   const r = await api('/api/auth/password', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({current_password: cur, new_password: nw})
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({current_password: cur, new_password: nw})
   });
   if(!r.ok){ toast('❌ ' + (r.message || '修改失敗')); return; }
   toast('✅ ' + r.message);
@@ -1416,9 +1401,9 @@ function copyText(txt){
   else prompt('請手動複製：', txt);
 }
 async function triggerBackup(){
-  toast('🔄 正在掃描 Mobile_Inbox 並去重歸檔...');
+  toast('☁️ 正在掃描新照片並自動去重歸檔...');
   const r = await api('/api/backup/trigger', {method:'POST'});
-  toast(`✅ 新增 ${r.archived_photos} 照 / ${r.archived_videos} 影，略過 ${r.duplicates} 重複`);
+  toast(`✅ 完成：新增 ${r.archived_photos} 照 / ${r.archived_videos} 影，略過 ${r.duplicates} 重複`);
   await refreshStats(); await renderBackupPanel();
 }
 
@@ -1437,93 +1422,103 @@ LOGIN_HTML = (
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#07080d">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#faf5e8">
 <link rel="icon" href="__FAVICON__">
 <link rel="apple-touch-icon" href="__FAVICON__">
-<title>QNAP 家庭相簿 · 解鎖登入</title>
+<title>🌿 家庭回憶相簿 · 解鎖進入</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body {
     margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
+    position: relative; overflow: hidden;
     background:
-      radial-gradient(640px 460px at 18% 20%, rgba(94, 92, 230, 0.28), transparent 70%),
-      radial-gradient(620px 460px at 82% 80%, rgba(10, 132, 255, 0.26), transparent 70%),
-      radial-gradient(480px 380px at 78% 18%, rgba(255, 55, 95, 0.16), transparent 70%),
-      #07080d;
-    color: #fff;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro TC", "PingFang TC", "Microsoft JhengHei UI", "Noto Sans TC", sans-serif;
+      radial-gradient(640px 440px at 14% 12%, rgba(255, 236, 179, 0.78), transparent 68%),
+      radial-gradient(620px 460px at 86% 18%, rgba(196, 230, 236, 0.65), transparent 68%),
+      radial-gradient(660px 460px at 82% 92%, rgba(182, 217, 184, 0.70), transparent 68%),
+      linear-gradient(170deg, #faf5e8 0%, #f3ead6 55%, #e8efe2 100%);
+    color: #3a2e25;
+    font-family: "PingFang TC", "Hiragino Sans", -apple-system, BlinkMacSystemFont, "Microsoft JhengHei UI", "Noto Sans TC", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
+  .hills {
+    position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0;
+  }
   .card {
-    width: 100%; max-width: 368px;
-    background: rgba(28, 28, 34, 0.78);
-    backdrop-filter: saturate(180%) blur(28px);
-    -webkit-backdrop-filter: saturate(180%) blur(28px);
-    border: 0.5px solid rgba(255, 255, 255, 0.16);
-    border-radius: 28px;
-    padding: 34px 26px 28px;
+    position: relative; z-index: 2;
+    width: 100%; max-width: 380px;
+    background: rgba(252, 248, 240, 0.90);
+    backdrop-filter: saturate(150%) blur(22px);
+    -webkit-backdrop-filter: saturate(150%) blur(22px);
+    border: 2px solid rgba(255, 255, 255, 0.94);
+    border-radius: 30px;
+    padding: 36px 28px 30px;
     text-align: center;
-    box-shadow: 0 28px 64px rgba(0, 0, 0, 0.65);
+    box-shadow: 0 24px 56px rgba(96, 74, 48, 0.16), 0 4px 14px rgba(96, 74, 48, 0.08);
   }
-  .app-icon {
-    width: 72px; height: 72px; margin: 0 auto 18px; border-radius: 20px; background: #fff;
+  .medallion {
+    width: 82px; height: 82px; margin: 0 auto 18px; border-radius: 50%;
+    background: linear-gradient(145deg, #fffdf7 0%, #f0e4cc 100%);
+    border: 2px solid #ffffff;
     display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 12px 30px rgba(10, 132, 255, 0.30);
+    box-shadow: 0 10px 24px rgba(78, 135, 99, 0.22);
   }
-  h1 { margin: 0 0 8px; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
-  p { margin: 0 0 22px; color: rgba(235, 235, 245, 0.62); font-size: 13px; line-height: 1.55; }
+  h1 { margin: 0 0 8px; font-size: 24px; font-weight: 800; color: #3a2e25; letter-spacing: 0.5px; }
+  p { margin: 0 0 22px; color: #6e5d4f; font-size: 14px; line-height: 1.6; }
   .pw-wrap { position: relative; margin-bottom: 14px; }
   input {
-    width: 100%; padding: 14px 44px 14px 16px; border-radius: 14px;
-    border: 0.5px solid rgba(255, 255, 255, 0.16);
-    background: rgba(0, 0, 0, 0.42); color: #fff;
+    width: 100%; padding: 14px 44px 14px 16px; border-radius: 16px;
+    border: 1.5px solid rgba(138, 114, 86, 0.26);
+    background: #fffdf8; color: #3a2e25;
     font-size: 16px; text-align: center; font-family: inherit; outline: none;
     transition: border-color .15s, box-shadow .15s;
   }
-  input:focus { border-color: #0a84ff; box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.28); }
+  input:focus { border-color: #4e8763; box-shadow: 0 0 0 4px rgba(78, 135, 99, 0.18); }
   .eye {
     position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
-    background: none; border: none; color: rgba(235,235,245,.55);
-    font-size: 16px; cursor: pointer; padding: 6px;
+    background: none; border: none; color: #8c7a69;
+    font-size: 17px; cursor: pointer; padding: 6px;
   }
   button.submit {
-    width: 100%; padding: 14px; border-radius: 14px; border: none;
-    background: linear-gradient(180deg, #1b8fff 0%, #0a84ff 100%);
-    color: #fff; font-size: 15px; font-weight: 600; font-family: inherit;
-    cursor: pointer; box-shadow: 0 8px 22px rgba(10, 132, 255, 0.36);
-    transition: transform .12s, filter .15s;
+    width: 100%; padding: 14px; border-radius: 16px; border: none;
+    background: linear-gradient(180deg, #5a966f 0%, #467d5b 100%);
+    color: #fffaf0; font-size: 16px; font-weight: 700; font-family: inherit;
+    cursor: pointer; box-shadow: 0 8px 20px rgba(70, 125, 91, 0.30);
+    transition: transform .12s;
   }
   button.submit:active { transform: scale(0.97); }
-  .err { color: #ff6961; font-size: 13px; margin-top: 14px; min-height: 18px; font-weight: 500; }
-  .foot { margin-top: 14px; font-size: 11px; color: rgba(235,235,245,.38); }
+  .err { color: #c65a52; font-size: 13.5px; margin-top: 14px; min-height: 18px; font-weight: 600; }
+  .foot { margin-top: 14px; font-size: 12px; color: #8c7a69; line-height: 1.5; }
 </style>
 </head>
 <body>
+  <svg class="hills" viewBox="0 0 1440 900" preserveAspectRatio="none">
+    <ellipse cx="260" cy="110" rx="180" ry="44" fill="#ffffff" opacity="0.65"/>
+    <ellipse cx="1180" cy="145" rx="210" ry="50" fill="#ffffff" opacity="0.58"/>
+    <path d="M0,740 Q360,650 760,720 T1440,680 L1440,900 L0,900 Z" fill="#c7ddc1" opacity="0.55"/>
+    <path d="M0,810 Q480,745 960,805 T1440,770 L1440,900 L0,900 Z" fill="#a8c9a5" opacity="0.45"/>
+  </svg>
   <div class="card">
-    <div class="app-icon">
-      <svg width="50" height="50" viewBox="0 0 100 100">
-        <rect x="41" y="10" width="18" height="34" rx="9" fill="#ff9f0a"/>
-        <rect x="41" y="56" width="18" height="34" rx="9" fill="#0a84ff"/>
-        <rect x="10" y="41" width="34" height="18" rx="9" fill="#ff375f"/>
-        <rect x="56" y="41" width="34" height="18" rx="9" fill="#30d158"/>
-        <rect x="41" y="10" width="18" height="34" rx="9" fill="#ffd60a" transform="rotate(45 50 50)"/>
-        <rect x="41" y="10" width="18" height="34" rx="9" fill="#32ade6" transform="rotate(135 50 50)"/>
-        <rect x="41" y="10" width="18" height="34" rx="9" fill="#af52de" transform="rotate(225 50 50)"/>
-        <rect x="41" y="10" width="18" height="34" rx="9" fill="#ff453a" transform="rotate(315 50 50)"/>
+    <div class="medallion">
+      <svg width="50" height="50" viewBox="0 0 64 64" fill="none">
+        <rect x="10" y="16" width="44" height="34" rx="10" fill="#e6f0e8" stroke="#2e6b5e" stroke-width="3.2"/>
+        <path d="M12 42l12-12 9 9 8-7 11 10v2a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6v-2z" fill="#5e9c74"/>
+        <circle cx="24" cy="26" r="5" fill="#efa84a"/>
+        <path d="M44 12c3 0 6 2 6 5-3 0-6-2-6-5z" fill="#4e8763"/>
+        <path d="M51 11c2 2 2 6 0 8-2-2-2-6 0-8z" fill="#74b282"/>
       </svg>
     </div>
-    <h1>QNAP 家庭相簿</h1>
-    <p>請輸入私人相簿密碼解鎖<br>登入後裝置將自動記住 30 天</p>
+    <h1>家庭回憶相簿</h1>
+    <p>輸入密碼打開溫暖的家庭相簿<br>登入後手機會自動記住 30 天</p>
     <form method="POST" action="/login">
       <div class="pw-wrap">
-        <input id="pw" type="password" name="token" placeholder="輸入存取密碼" autocomplete="current-password" autofocus required>
+        <input id="pw" type="password" name="token" placeholder="輸入相簿密碼" autocomplete="current-password" autofocus required>
         <button type="button" class="eye" onclick="const i=document.getElementById('pw');i.type=i.type==='password'?'text':'password'">👁️</button>
       </div>
-      <button class="submit" type="submit">解鎖進入相簿</button>
+      <button class="submit" type="submit">🌿 打開家庭相簿</button>
     </form>
     <div class="err">__ERR__</div>
-    <div class="foot">🔒 端對端 HTTPS 加密 · 家庭成員可由 LINE 一鍵登入</div>
+    <div class="foot">🔒 HTTPS 加密保護 · 家人也可直接由 LINE 一鍵進入</div>
   </div>
 </body>
 </html>
