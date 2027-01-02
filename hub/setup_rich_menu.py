@@ -25,14 +25,13 @@ def load_dotenv(env_path: Path) -> dict[str, str]:
     return vals
 
 
-def build_rich_menu_spec(public_base_url: str, access_token: str) -> dict[str, Any]:
-    """回傳與 hub/assets/rich_menu_ios.jpg (2500x1686) 像素完全對齊的 6 格 Rich Menu 設定。"""
-    base = public_base_url.strip().rstrip("/")
-    app_uri = f"{base}/?token={urllib.parse.quote(access_token.strip())}" if access_token.strip() else f"{base}/"
+def build_rich_menu_spec(public_base_url: str = "", access_token: str = "") -> dict[str, Any]:
+    """回傳與 hub/assets/rich_menu_ios.jpg (2500x1686) 像素完全對齊的 6 格安全 Rich Menu 設定（絕不暴露 API Token）。"""
+    _ = (public_base_url, access_token)  # 保留參數簽章向下相容
     return {
         "size": {"width": 2500, "height": 1686},
         "selected": True,
-        "name": "qnap-nas-ios-bento-v1",
+        "name": "qnap-nas-ios-bento-v2",
         "chatBarText": "📸 NAS 相簿控制台",
         "areas": [
             # Row 1
@@ -59,7 +58,7 @@ def build_rich_menu_spec(public_base_url: str, access_token: str) -> dict[str, A
             },
             {
                 "bounds": {"x": 1667, "y": 843, "width": 833, "height": 843},
-                "action": {"type": "uri", "label": "開啟相簿 App", "uri": app_uri},
+                "action": {"type": "postback", "label": "開啟相簿 App", "data": "action=open_album"},
             },
         ],
     }
