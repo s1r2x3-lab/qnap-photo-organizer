@@ -3,5 +3,10 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+*.log
 .DS_Store
 .env
+hub/.env
+hub/data/
+hub/tailscale/
+hub/cloudflared

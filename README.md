@@ -1,19 +1,44 @@
-# 📸 QNAP TS-131P 資料救援相片特徵整理系統（`qnap-photo-organizer`）
+# 📸 QNAP TS-131P 資料救援相片整理、手機 Review 與 LINE 自動備份系統（`qnap-photo-organizer`）
 
-專為 **QNAP TS-131P（ARMv7 / 1 GB RAM）** 與 **10,000+ 張資料救援後四散的相片／影片** 打造的極輕量整理工具。
+專為 **QNAP TS-131P（ARMv7 / 1 GB RAM）** 打造的極輕量相片整理與全自動手機備份整合專案——**100% 純 Python 3.12 標準函式庫、零外部套件、免裝 Pillow / OpenCV / pip**。
 
-- **純 Python 3 標準函式庫、零外部套件**（免裝 Pillow / OpenCV / pip，直接在 NAS 上跑）
-- **極低記憶體、兩階段快速去重**：用 SQLite 記錄索引，先比對檔案大小，同大小才串流計算 `SHA-256`
-- **純二進位標頭解析**：自動驗證完整性、讀取寬高、解析 EXIF 原始拍攝日期（支援 Little/Big-Endian）與相機型號
-- **零刪檔安全設計**：預設先「純掃描預覽」不動原檔，實際整理會產生 `manifest.csv`，支援 **`--undo` 一鍵無損還原**
-- **自動略過 QNAP 系統目錄**：自動跳過 `@Recycle`、`.@__thumb`、`.streams`、`@Recently-Snapshot`
+本專案包含兩大模組：
+1. **離線相片資料救援整理系統（`photo_organizer.py`）**：實戰通過 **929,879 檔（1.25 TB）零錯誤** 整理與去重，支援 `--undo` 一鍵無損還原。
+2. **手機相簿 Review ＋ 自動備份 ＋ LINE Bot 整合中心（`hub/`）**：記憶體僅約 **25–48 MB**，支援手機網頁相簿、HTTP Range 影片串流、iPhone 原生「捷徑」免裝 App 自動備份、`Qfile Pro` 背景收件匣、LINE 抽看回憶／收藏／待刪／傳圖備份，以及 **Tailscale Funnel 永久免費 HTTPS 短網址**。
 
 ---
 
-## 📁 整理後的資料夾結構
+## 📁 專案目錄結構
 
 ```text
-<你的資料夾>_已整理/
+qnap-photo-organizer/
+├── photo_organizer.py          # 核心資料救援相片／影片去重分類引擎（純標準函式庫）
+├── organize_photos.sh          # QNAP 一鍵互動式掃描預覽與整理精靈
+├── hub/                        # 手機相簿 Review + 自動備份 + LINE Bot 服務（Port 8095）
+│   ├── server.py               # 輕量 HTTP 伺服器、手機深色介面、EXIF 縮圖、Range 影片串流、自動同步 API
+│   ├── db.py                   # SQLite WAL 高速相簿索引（11 萬+ 檔毫秒級查詢）
+│   ├── backup_engine.py        # Mobile_Inbox / 手機同步 / LINE 傳圖 SHA-256 自動去重歸檔引擎
+│   ├── line_bot.py             # LINE Messaging API Webhook（Flex 圖卡、收藏/待刪 Postback、推播通知）
+│   ├── .env.example            # 環境變數範本（實際 .env 僅留存於 NAS，絕不進 Git）
+│   ├── start_hub.sh            # NAS 容器啟動腳本（--restart unless-stopped）
+│   ├── start_tailscale.sh      # NAS Tailscale Userspace 永久免費 HTTPS 短網址腳本
+│   ├── start_tunnel.sh         # 選配 Cloudflare Tunnel HTTPS 腳本
+│   ├── deploy_from_pc.ps1      # 跨電腦一鍵部署至 NAS（Windows PowerShell）
+│   └── deploy_from_pc.sh       # 跨電腦一鍵部署至 NAS（macOS / Linux）
+├── tests/
+│   ├── test_photo_organizer.py # 相片整理引擎單元測試
+│   └── test_hub.py             # Hub 索引、自動備份去重、HMAC 簽章、LINE Webhook 測試
+└── .github/workflows/ci.yml    # GitHub Actions 自動語法檢查與單元測試
+```
+
+---
+
+## 第一部分：資料救援相片整理系統
+
+### 整理後的資料夾結構
+
+```text
+<輸出資料夾>/
 ├── 01_相片_依年份/           # 有 EXIF 或檔名拍攝日期的正常相片（依 年/年-月 分層）
 ├── 01_相片_依特徵_無日期/     # 無日期的正常相片，自動依畫面特徵分類：
 │   ├── 橫向高畫質相片/
@@ -23,19 +48,15 @@
 │   └── 社群壓縮與中等畫質/
 ├── 02_影片/                  # MP4 / MOV / AVI 等影片
 ├── 03_RAW原始檔/             # CR2 / NEF / ARW / DNG 等 RAW 檔
-├── 91_極小縮圖_疑殘留檔/      # 資料救援最常見的 <30KB 或 <=300px 內嵌縮圖
+├── 91_極小縮圖_疑殘留檔/      # 資料救援常見的 <30KB 或 <=300px 內嵌縮圖
 ├── 92_重複檔案/              # SHA-256 完全相同副本（優先保留原檔名較佳者）
 ├── 93_損毀無法開啟/          # 0-byte、檔頭錯誤或結尾截斷的損毀圖檔
 └── _整理報告與還原紀錄/
-    ├── summary_report.txt    # 完整中文統計報告（張數、省下空間、相機型號分布）
-    └── manifest.csv          # 完整搬移清冊（支援一鍵無損還原）
+    ├── summary_report.txt    # 完整中文統計報告
+    └── manifest.csv          # 完整搬移清冊（支援 --undo 一鍵無損還原）
 ```
 
----
-
-## 🚀 在 QNAP TS-131P 上一鍵啟動（SSH）
-
-SSH 連進你的 QNAP TS-131P 後，貼上以下指令：
+### 在 QNAP TS-131P 上啟動整理（SSH）
 
 ```sh
 mkdir -p /share/PhotoOrganizer
@@ -45,15 +66,9 @@ chmod +x /share/PhotoOrganizer/photo_organizer.py /share/PhotoOrganizer/organize
 sh /share/PhotoOrganizer/organize_photos.sh
 ```
 
-精靈會自動偵測 NAS 本機 `python3`（或自動借用 Container Station 裡的 Python 容器），並：
-1. 先執行**純掃描預覽**（完全不動任何原檔）
-2. 印出中文統計報告，讓你確認後再選擇整理模式（`move` / `hardlink` / `copy`）
+> ⚠️ **QNAP 磁碟提醒**：`/share` 根目錄為 16 MB tmpfs，輸出目錄務必設在 `/share/CACHEDEV1_DATA/...`（例如 `/share/Multimedia/Public_已整理`）以確保同磁碟原子搬移且不爆空間。
 
----
-
-## ⏪ 一鍵無損還原
-
-若以 `move` 模式整理後想全部搬回原本位置：
+### 一鍵無損還原
 
 ```sh
 python3 /share/PhotoOrganizer/photo_organizer.py --undo "<輸出目錄>/_整理報告與還原紀錄/manifest.csv"
@@ -61,8 +76,42 @@ python3 /share/PhotoOrganizer/photo_organizer.py --undo "<輸出目錄>/_整理�
 
 ---
 
-## 🧪 本機測試
+## 第二部分：手機相簿 Review ＋ 自動備份 ＋ LINE Bot（`hub/`）
+
+### 主要功能
+- **📱 手機專屬 Web Review（Port 8095）**：支援隨機回憶、依年份／月份、無日期分類、影片（HTTP `206` Range 拖拉串流）、❤️ 收藏、🗑️ 安全待刪暫存區（可一鍵還原）、乾淨登入頁（30 天 `HttpOnly` Cookie）。
+- **🔄 三軌全自動備份（皆自動 SHA-256 去重＋依年月歸檔）**：
+  1. **iPhone 原生「捷徑」自動化（免裝 App）**：定時／充電時 POST 原檔至 `/api/auto-sync?token=...`（自動從檔頭辨識 HEIC/JPG/MOV/MP4），結束呼叫 `/api/auto-sync/finish` 觸發 LINE 結報推播。
+  2. **Qfile Pro 背景收件匣**：自動上傳至 `/share/Multimedia/Mobile_Inbox`，NAS 背景排程每 10 分鐘自動歸檔並推播 LINE 通知。
+  3. **LINE 聊天室隨手傳圖／影片**：傳給 LINE Bot 立即下載並去重歸檔。
+- **💬 LINE Messaging API 互動介面（`/line/webhook`）**：支援 `隨機回憶`、`年份`、`2010`、`2011-05`、`立即備份`、`收藏`、`狀態`、`相簿`，Flex 圖卡內建 `❤️ 收藏` / `🗑️ 移至待刪` / `🎲 下一張` Postback 按鈕。
+- **🔒 永久免費短網址（Tailscale Funnel）**：`hub/start_tailscale.sh` 採 Userspace 模式（免 `/dev/net/tun`、免改路由器 Port），自動配發 Let's Encrypt HTTPS 憑證。
+
+---
+
+## 🤝 多電腦 GitHub 協作與一鍵部署流程
+
+任何一台已設定 NAS 免密碼 SSH 金鑰的電腦，皆可直接拉取專案共同開發並一鍵更新 NAS（**`.env` 憑證與資料庫僅保存在 NAS，絕不會被覆蓋或上傳至 GitHub**）：
 
 ```bash
+# 1. 在另一台電腦下載（或更新）專案
+git clone https://github.com/s1r2x3-lab/qnap-photo-organizer.git
+cd qnap-photo-organizer
+git pull origin main
+
+# 2. 執行本機單元測試
 python3 -m unittest discover -s tests -v
 ```
+
+### 一鍵同步最新程式碼到 QNAP NAS 並平滑重啟
+
+- **Windows（PowerShell）**：
+  ```powershell
+  .\hub\deploy_from_pc.ps1 -NasHost <你的NAS內網IP> -NasUser admin
+  ```
+- **macOS / Linux**：
+  ```sh
+  sh hub/deploy_from_pc.sh admin@<你的NAS內網IP>
+  ```
+
+首次部署至全新 NAS 時，請先在 NAS 建立 `/share/CACHEDEV1_DATA/Container/nas-photo-line-hub/.env`（參考 `hub/.env.example` 並設定 `chmod 600`），再執行 `sh start_hub.sh` 與 `sh start_tailscale.sh`。
