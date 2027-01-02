@@ -7,7 +7,9 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -16,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from backup_engine import BackupEngine
+from backup_engine import BackupEngine, sanitize_trip_folder_name
 from db import HubDB
 
 # Warm Studio Ghibli Storybook Color Palette
@@ -79,6 +81,43 @@ def years_ago_tag(yr: str) -> str:
     return ""
 
 
+def parse_trip_command(text: str) -> tuple[str, str] | None:
+    """解析自然口語的出遊行程命名指令，例如：
+    - 「行程 淡水老街一日遊」
+    - 「出遊：阿里山看日出」
+    - 「行程 2027-01-02 九份老街」
+    - 「#陽明山賞花」
+    回傳 (YYYY-MM-DD, 清理後的行程名稱) 或 None。
+    """
+    t = (text or "").strip()
+    if not t:
+        return None
+    today = datetime.now().strftime("%Y-%m-%d")
+    raw_body = ""
+
+    m_prefix = re.match(r"^(?:出遊行程|今日行程|當日行程|設定行程|行程名稱|行程|出遊)\s*[:：]?\s*(.+)$", t)
+    if m_prefix:
+        raw_body = m_prefix.group(1).strip()
+    elif t.startswith("#") and len(t) >= 3 and not t[1:].isdigit():
+        raw_body = t[1:].strip()
+    else:
+        return None
+
+    # 支援選填指定日期（如 2027-01-02 或 2027/01/02）
+    m_date = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(.+)$", raw_body)
+    if m_date:
+        yr, mo, dy, name_part = m_date.groups()
+        trip_date = f"{yr}-{int(mo):02d}-{int(dy):02d}"
+        name = sanitize_trip_folder_name(name_part)
+    else:
+        trip_date = today
+        name = sanitize_trip_folder_name(raw_body)
+
+    if not name or name in ("查詢", "清單", "列表", "結束", "清除", "取消"):
+        return None
+    return trip_date, name
+
+
 def quick_reply_items(is_admin: bool = False) -> dict[str, Any]:
     """直覺、自然口語的快捷按鈕列（點了不洗版聊天室）。"""
     items: list[dict[str, Any]] = [
@@ -126,6 +165,9 @@ class LineBot:
         self.trash_fn = trash_fn
         self.restore_fn = restore_fn
         self.magic_link_fn = magic_link_fn
+        self._group_batch_lock = threading.Lock()
+        self._group_batches: dict[str, dict[str, Any]] = {}
+        self.group_batch_delay_seconds = 8.0
 
         if self.admin_user_ids:
             self.db.ensure_line_admins(self.admin_user_ids)
@@ -176,6 +218,23 @@ class LineBot:
                 return str(data.get("displayName") or ""), str(data.get("pictureUrl") or "")
         except Exception:
             return "", ""
+
+    def _fetch_group_name(self, group_id: str) -> str:
+        if not self.channel_access_token or not group_id:
+            return ""
+        url = f"https://api.line.me/v2/bot/group/{urllib.parse.quote(group_id)}/summary"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.channel_access_token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                return str(data.get("groupName") or "")
+        except Exception:
+            return ""
+
+    def _leave_group(self, group_id: str) -> None:
+        if not self.channel_access_token or not group_id:
+            return
+        self._api_post(f"https://api.line.me/v2/bot/group/{urllib.parse.quote(group_id)}/leave", {})
 
     def reply(self, reply_token: str, messages: list[dict[str, Any]], *, is_admin: bool = False, attach_qr: bool = True) -> None:
         if not messages:
@@ -385,6 +444,224 @@ class LineBot:
             },
         }
         return {"type": "flex", "altText": f"🔔 家人申請加入相簿：{name}", "contents": bubble}
+
+    def _build_group_approval_card(self, grp: dict[str, Any]) -> dict[str, Any]:
+        """推送給管理員的 LINE 家庭群組開通審核卡片。"""
+        gid = grp["group_id"]
+        gname = grp.get("group_name") or "LINE 家庭群組"
+        return self._build_toast_card(
+            accent=GH_HONEY,
+            badge="🏡 群組相簿開通申請",
+            title=f"群組「{gname}」想啟用出遊相簿",
+            subtitle="同意後，群組裡大家傳的每張出遊照片與影片都會自動依日期與當日行程名稱存進家裡 NAS！",
+            buttons=[
+                {"type": "button", "style": "primary", "color": GH_FOREST, "height": "md", "action": {"type": "postback", "label": "✅ 同意開通此家庭群組", "data": f"action=admin_group_approve&gid={gid}"}},
+                {"type": "button", "style": "secondary", "color": GH_SURFACE, "height": "sm", "action": {"type": "postback", "label": "❌ 拒絕並退出群組", "data": f"action=admin_group_reject&gid={gid}"}},
+            ],
+        )
+
+    def _queue_group_media_summary(self, group_id: str, res: dict[str, Any], *, trip_label: str, is_named: bool) -> None:
+        """群組連續傳多張照片時，8 秒後自動彙整回報 1 張溫暖摘要卡（絕不洗版群組）。"""
+        with self._group_batch_lock:
+            b = self._group_batches.get(group_id)
+            if b is None:
+                b = {
+                    "photos": 0, "videos": 0, "duplicates": 0, "errors": 0,
+                    "trip_label": trip_label, "is_named": is_named, "cover_id": None, "timer": None,
+                }
+                self._group_batches[group_id] = b
+            if res.get("status") == "archived":
+                if res.get("media_kind") == "video":
+                    b["videos"] += 1
+                else:
+                    b["photos"] += 1
+                    if b["cover_id"] is None:
+                        b["cover_id"] = int(res["id"])
+            elif res.get("status") == "duplicate":
+                b["duplicates"] += 1
+            else:
+                b["errors"] += 1
+            b["trip_label"] = trip_label
+            b["is_named"] = is_named
+            old_timer = b.get("timer")
+            if old_timer is not None:
+                old_timer.cancel()
+            if self.group_batch_delay_seconds > 0:
+                t = threading.Timer(self.group_batch_delay_seconds, self._flush_group_batch, args=(group_id,))
+                t.daemon = True
+                b["timer"] = t
+                t.start()
+
+    def _flush_group_batch(self, group_id: str) -> None:
+        with self._group_batch_lock:
+            b = self._group_batches.pop(group_id, None)
+        if not b:
+            return
+        added = b["photos"] + b["videos"]
+        if added == 0 and b["duplicates"] == 0:
+            return
+        trip_label = b["trip_label"]
+        parts = []
+        if b["photos"]:
+            parts.append(f"{b['photos']} 張相片")
+        if b["videos"]:
+            parts.append(f"{b['videos']} 支影片")
+        added_txt = "、".join(parts) if parts else "0 個新檔案"
+        dup_txt = f"（自動略過 {b['duplicates']} 檔重複）" if b["duplicates"] else ""
+        if b["is_named"]:
+            sub = f"已自動整理進「{trip_label}」資料夾{dup_txt}！"
+        else:
+            sub = (
+                f"已先依今天日期存進「{trip_label}」{dup_txt}。\n"
+                f"💡 直接在群組打「行程 行程名稱」（例：行程 淡水老街一日遊），今天傳的照片就會自動歸類到該出遊相簿喔！"
+            )
+        card = self._build_toast_card(
+            accent=GH_FOREST if b["is_named"] else GH_HONEY,
+            badge=f"🗺️ {trip_label}" if b["is_named"] else "☁️ 群組照片已收好",
+            title=f"剛幫大家存好了 {added_txt}！",
+            subtitle=sub,
+            hero_media_id=b.get("cover_id"),
+        )
+        self.push(group_id, [card])
+
+    def _handle_group_event(self, ev: dict[str, Any], group_id: str, user_id: str, reply_token: str) -> None:
+        """處理 LINE 家庭群組事件：不打擾日常聊天、專注自動收照片與當日出遊行程歸類。"""
+        ev_type = ev.get("type")
+        is_admin = bool(user_id and user_id in self.admin_user_ids)
+        grp = self.db.get_line_group(group_id)
+
+        if ev_type == "join":
+            gname = self._fetch_group_name(group_id) or "家庭群組"
+            grp = self.db.upsert_line_group(group_id, group_name=gname, default_status="pending")
+            self._push_to_admins([self._build_group_approval_card(grp)])
+            if reply_token:
+                card = self._build_toast_card(
+                    accent=GH_FOREST,
+                    badge="🌿 家庭相簿小幫手報到",
+                    title=f"哈囉「{gname}」的大家！",
+                    subtitle=(
+                        "已通知管理員開通這個群組。\n"
+                        "管理員點同意（或在群組打「開通群組」或「行程 行程名稱」）後，大家傳的照片就會自動依日期與出遊行程存進家裡 NAS 喔！"
+                    ),
+                )
+                self.reply(reply_token, [card], attach_qr=False)
+            return
+
+        if grp is None:
+            gname = self._fetch_group_name(group_id) or "家庭群組"
+            grp = self.db.upsert_line_group(
+                group_id,
+                group_name=gname,
+                default_status="approved" if is_admin else "pending",
+                approved_by=user_id if is_admin else "",
+            )
+
+        if grp["status"] == "revoked":
+            return
+
+        # 管理員在群組內發話或開通時自動核准群組
+        if grp["status"] != "approved":
+            if is_admin:
+                grp = self.db.set_line_group_status(group_id, "approved", actor=user_id) or grp
+            else:
+                if ev_type == "message" and (ev.get("message") or {}).get("type") in ("image", "video"):
+                    self._push_to_admins([self._build_group_approval_card(grp)])
+                return
+
+        if ev_type != "message":
+            return
+
+        msg = ev.get("message") or {}
+        mtype = msg.get("type")
+        today = datetime.now().strftime("%Y-%m-%d")
+
+        # 1) 群組收到相片／影片 → 依日期＋當日出遊行程名稱自動歸檔＋8 秒靜音彙整
+        if mtype in ("image", "video"):
+            default_ext = ".jpg" if mtype == "image" else ".mp4"
+            is_named = bool(grp.get("active_trip_date") == today and grp.get("active_trip_name"))
+            trip_name = str(grp["active_trip_name"]) if is_named else (str(grp.get("group_name") or "家庭群組相片"))
+            trip_label = f"{today} {sanitize_trip_folder_name(trip_name)}"
+            try:
+                downloaded = self._download_line_media(msg["id"], default_ext)
+                res = self.backup.ingest_file(
+                    downloaded,
+                    source_label="line_group",
+                    trip_name=trip_name,
+                    trip_date=today,
+                    source_group_id=group_id,
+                )
+            except Exception as exc:
+                res = {"status": "error", "reason": str(exc)}
+            self._queue_group_media_summary(group_id, res, trip_label=trip_label, is_named=is_named)
+            return
+
+        if mtype != "text" or not reply_token:
+            return
+
+        text = (msg.get("text") or "").strip()
+        low = text.lower()
+
+        # 2) 設定或補命名當日出遊行程（支援事後補命名並自動搬移當日稍早照片！）
+        parsed_trip = parse_trip_command(text)
+        if parsed_trip is not None:
+            t_date, t_name = parsed_trip
+            self.db.set_group_active_trip(group_id, t_date, t_name)
+            moved_res = self.backup.move_group_day_to_trip(group_id, t_date, t_name)
+            trip_label = f"{t_date} {t_name}"
+            moved_cnt = int(moved_res.get("moved") or 0)
+            extra = (
+                f"\n✨ 已自動將稍早傳的 {moved_cnt} 個檔案一併歸類到「{t_date}_{t_name}」資料夾！"
+                if moved_cnt > 0
+                else "\n接下來今天群組裡大家傳的照片與影片，都會自動收進這個出遊資料夾喔！"
+            )
+            card = self._build_toast_card(
+                accent=GH_FOREST,
+                badge="🗺️ 已建立出遊行程相簿",
+                title=trip_label,
+                subtitle=f"📁 資料夾：{t_date}_{t_name}{extra}",
+            )
+            self.reply(reply_token, [card], attach_qr=False)
+            return
+
+        # 3) 管理員手動開通群組確認
+        if is_admin and any(k in low for k in ("開通群組", "啟用群組")):
+            gname = grp.get("group_name") or "家庭群組"
+            card = self._build_toast_card(
+                accent=GH_FOREST,
+                badge="✅ 群組相簿已啟用",
+                title=f"「{gname}」開始自動收集回憶！",
+                subtitle="出遊時只要在群組輸入「行程 行程名稱」（例如：行程 淡水老街一日遊），大家傳的照片就會自動按日期與行程歸檔！",
+            )
+            self.reply(reply_token, [card], attach_qr=False)
+            return
+
+        # 4) 查詢目前行程或結束今日行程
+        if any(k in low for k in ("結束行程", "清除行程", "取消行程")):
+            self.db.set_group_active_trip(group_id, "", "")
+            card = self._build_toast_card(
+                accent=GH_TEAL,
+                badge="🌿 已結束本次行程命名",
+                title="行程模式已重置",
+                subtitle="下次出遊再輸入「行程 新行程名稱」即可建立新的出遊資料夾！",
+                size="kilo",
+            )
+            self.reply(reply_token, [card], attach_qr=False)
+            return
+
+        if text in ("行程", "今日行程", "出遊行程", "行程清單", "出遊清單"):
+            cur = f"目前進行中：{grp['active_trip_date']} {grp['active_trip_name']}" if (grp.get("active_trip_date") == today and grp.get("active_trip_name")) else "今天尚未命名出遊行程"
+            recent_trips = self.db.list_trips()[:5]
+            hist = "\n".join(f"• {tr['trip_name']}（{tr['count']} 張）" for tr in recent_trips) if recent_trips else "尚無出遊行程紀錄"
+            card = self._build_toast_card(
+                accent=GH_TEAL,
+                badge="🗺️ 家庭出遊行程",
+                title=cur,
+                subtitle=f"最近出遊紀錄：\n{hist}\n\n💡 輸入「行程 地點名稱」即可建立今天的出遊相簿！",
+            )
+            self.reply(reply_token, [card], attach_qr=False)
+            return
+
+        # 其餘群組日常聊天完全靜音，絕不打擾家人對話！
 
     def _build_family_management_carousel(self, admin_uid: str) -> dict[str, Any]:
         """溫暖繪本風家庭成員管理橫向卡片（僅管理員可見）。"""
@@ -1186,8 +1463,17 @@ class LineBot:
 
     def _handle_event(self, ev: dict[str, Any]) -> None:
         source = ev.get("source") or {}
+        src_type = source.get("type", "user")
         user_id = source.get("userId", "")
         reply_token = ev.get("replyToken", "")
+
+        # 群組／多人聊天室專屬處理流程（支援當日出遊行程命名與靜音批次存圖）
+        if src_type in ("group", "room"):
+            scope_id = source.get("groupId") or source.get("roomId") or ""
+            if scope_id:
+                self._handle_group_event(ev, scope_id, user_id, reply_token)
+            return
+
         if not reply_token or not user_id:
             return
 
@@ -1218,17 +1504,31 @@ class LineBot:
 
         if mtype in ("image", "video"):
             default_ext = ".jpg" if mtype == "image" else ".mp4"
+            today = datetime.now().strftime("%Y-%m-%d")
+            personal_trip = self.db.get_line_group(f"user:{user_id}")
+            use_trip = (
+                str(personal_trip["active_trip_name"])
+                if (personal_trip and personal_trip.get("active_trip_date") == today and personal_trip.get("active_trip_name"))
+                else ""
+            )
             try:
                 downloaded = self._download_line_media(msg["id"], default_ext)
-                res = self.backup.ingest_file(downloaded, source_label="line")
+                res = self.backup.ingest_file(
+                    downloaded,
+                    source_label="line",
+                    trip_name=use_trip,
+                    trip_date=today if use_trip else "",
+                    source_group_id=f"user:{user_id}" if use_trip else "",
+                )
                 if res["status"] == "archived":
                     mid = int(res["id"])
                     is_photo = res.get("media_kind") == "photo"
+                    trip_line = f"\n🗺️ 出遊行程：{res['trip_name']}" if res.get("trip_name") else ""
                     card = self._build_toast_card(
                         accent=GH_FOREST,
                         badge="☁️ 已安心存進家裡 NAS",
                         title="新回憶已經自動歸檔完成！",
-                        subtitle=f"📁 存放位置：{res['category']}\n💾 檔案大小：{fmt_size(res['size'])}（確認為全新檔案）",
+                        subtitle=f"📁 存放位置：{res['category']}{trip_line}\n💾 檔案大小：{fmt_size(res['size'])}（確認為全新檔案）",
                         hero_media_id=mid if is_photo else None,
                         role=role,
                         uid=user_id,
@@ -1262,6 +1562,27 @@ class LineBot:
 
         text = (msg.get("text") or "").strip()
         low = text.lower()
+
+        # 個人聊天室也支援設定今日出遊行程命名（並同步搬移當日稍早傳的照片）
+        parsed_trip = parse_trip_command(text)
+        if parsed_trip is not None:
+            t_date, t_name = parsed_trip
+            scope = f"user:{user_id}"
+            self.db.upsert_line_group(scope, group_name="個人出遊", default_status="approved", approved_by=user_id)
+            self.db.set_group_active_trip(scope, t_date, t_name)
+            moved_res = self.backup.move_group_day_to_trip(scope, t_date, t_name)
+            trip_label = f"{t_date} {t_name}"
+            moved_cnt = int(moved_res.get("moved") or 0)
+            extra = f"\n✨ 已將稍早傳的 {moved_cnt} 個檔案一併歸入行程資料夾！" if moved_cnt > 0 else "\n今天傳來的照片與影片都會自動收進這個出遊行程相簿！"
+            card = self._build_toast_card(
+                accent=GH_FOREST,
+                badge="🗺️ 已設定今日出遊行程",
+                title=trip_label,
+                subtitle=f"📁 資料夾：{t_date}_{t_name}{extra}",
+                buttons=[{"type": "button", "style": "primary", "color": GH_TEAL, "height": "md", "action": {"type": "uri", "label": "📖 查看出遊行程相簿", "uri": self._web_url(f"mode=trips&trip={urllib.parse.quote(trip_label)}", role=role, uid=user_id)}}],
+            )
+            self.reply(reply_token, [card], is_admin=is_admin)
+            return
 
         if is_admin and any(k in low for k in ("家人", "成員", "授權", "權限", "審核")):
             self.reply(reply_token, [self._build_family_management_carousel(user_id)], is_admin=True)
@@ -1329,6 +1650,31 @@ class LineBot:
 
             if action == "admin_users":
                 self.reply(reply_token, [self._build_family_management_carousel(uid)], is_admin=True)
+                return
+
+            target_gid = (qs.get("gid") or [""])[0].strip()
+            if action == "admin_group_approve" and target_gid:
+                grp = self.db.set_line_group_status(target_gid, "approved", actor=uid)
+                gname = (grp.get("group_name") if grp else "") or "家庭群組"
+                self.reply(
+                    reply_token,
+                    [self._build_toast_card(accent=GH_FOREST, badge="✅ 群組已開通", title=f"已開通家庭群組「{gname}」", subtitle="群組裡大家傳的相片與影片將自動依日期與當日出遊行程歸檔！")],
+                    is_admin=True,
+                )
+                self.push(
+                    target_gid,
+                    [self._build_toast_card(accent=GH_FOREST, badge="🏡 家庭群組相簿已啟動", title=f"歡迎「{gname}」開始收藏回憶！", subtitle="出遊時只要輸入「行程 地點名稱」（例：行程 淡水老街一日遊），今天群組裡傳的照片與影片都會自動建立當日行程資料夾喔！")],
+                )
+                return
+
+            if action == "admin_group_reject" and target_gid:
+                self.db.set_line_group_status(target_gid, "revoked", actor=uid)
+                self._leave_group(target_gid)
+                self.reply(
+                    reply_token,
+                    [self._build_toast_card(accent=GH_HONEY, badge="🚫 已拒絕並退出群組", title="已拒絕此群組連線", subtitle="小幫手已自動離開該群組。")],
+                    is_admin=True,
+                )
                 return
 
             target_uid = (qs.get("uid") or [""])[0].strip()

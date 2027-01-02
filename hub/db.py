@@ -116,8 +116,29 @@ class HubDB:
                     last_notified_at INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_line_users_status ON line_users (status, requested_at DESC);
+
+                CREATE TABLE IF NOT EXISTS line_groups (
+                    group_id TEXT PRIMARY KEY,
+                    group_name TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    approved_by TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL DEFAULT 0,
+                    active_trip_name TEXT NOT NULL DEFAULT '',
+                    active_trip_date TEXT NOT NULL DEFAULT '',
+                    active_trip_updated_at INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
+            # 安全平滑升級舊版 media 表（O(1) 新增欄位，不影響既有 11.4 萬筆資料）
+            existing_cols = {str(r["name"]) for r in c.execute("PRAGMA table_info(media)").fetchall()}
+            for col_name, col_def in (
+                ("trip_name", "TEXT NOT NULL DEFAULT ''"),
+                ("source_group_id", "TEXT NOT NULL DEFAULT ''"),
+                ("taken_date", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in existing_cols:
+                    c.execute(f"ALTER TABLE media ADD COLUMN {col_name} {col_def}")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_media_trip ON media (trashed, trip_name)")
             c.commit()
 
     def get_kv(self, key: str, default: str = "") -> str:
@@ -251,6 +272,106 @@ class HubDB:
             out[str(r["status"])] = int(r["c"])
         return out
 
+    # --- LINE 家庭群組與當日出遊行程管理 ---
+
+    def get_line_group(self, group_id: str) -> dict[str, Any] | None:
+        if not group_id:
+            return None
+        row = self._conn().execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
+        return dict(row) if row else None
+
+    def upsert_line_group(
+        self,
+        group_id: str,
+        *,
+        group_name: str = "",
+        default_status: str = "pending",
+        approved_by: str = "",
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        with self._write_lock:
+            c = self._conn()
+            existing = c.execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
+            if existing is None:
+                c.execute(
+                    """
+                    INSERT INTO line_groups (group_id, group_name, status, approved_by, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (group_id, group_name or "家庭群組", default_status, approved_by, now),
+                )
+            elif group_name and group_name != existing["group_name"]:
+                c.execute("UPDATE line_groups SET group_name=? WHERE group_id=?", (group_name, group_id))
+            c.commit()
+            row = c.execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
+            return dict(row)
+
+    def set_line_group_status(self, group_id: str, status: str, actor: str = "admin") -> dict[str, Any] | None:
+        if status not in ("approved", "pending", "revoked"):
+            return None
+        with self._write_lock:
+            c = self._conn()
+            row = c.execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
+            if not row:
+                return None
+            c.execute("UPDATE line_groups SET status=?, approved_by=? WHERE group_id=?", (status, actor, group_id))
+            c.commit()
+            updated = c.execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
+            return dict(updated) if updated else None
+
+    def set_group_active_trip(self, group_id: str, trip_date: str, trip_name: str) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._write_lock:
+            c = self._conn()
+            row = c.execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
+            if not row:
+                return None
+            c.execute(
+                "UPDATE line_groups SET active_trip_date=?, active_trip_name=?, active_trip_updated_at=? WHERE group_id=?",
+                (trip_date, trip_name, now, group_id),
+            )
+            c.commit()
+            updated = c.execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
+            return dict(updated) if updated else None
+
+    def list_line_groups(self) -> list[dict[str, Any]]:
+        rows = self._conn().execute(
+            "SELECT * FROM line_groups ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, created_at DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_trips(self) -> list[dict[str, Any]]:
+        rows = self._conn().execute(
+            """
+            SELECT
+                trip_name,
+                COUNT(*) AS count,
+                MAX(taken_date) AS trip_date,
+                MAX(id) AS cover_id
+            FROM media
+            WHERE trashed=0 AND trip_name != ''
+            GROUP BY trip_name
+            ORDER BY trip_date DESC, cover_id DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_group_day_media(self, group_id: str, taken_date: str) -> list[dict[str, Any]]:
+        rows = self._conn().execute(
+            "SELECT * FROM media WHERE trashed=0 AND source_group_id=? AND taken_date=? ORDER BY id ASC",
+            (group_id, taken_date),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_media_trip_location(self, media_id: int, new_rel_path: str, new_category: str, new_trip_name: str) -> None:
+        with self._write_lock:
+            c = self._conn()
+            c.execute(
+                "UPDATE media SET rel_path=?, category=?, trip_name=? WHERE id=?",
+                (new_rel_path, new_category, new_trip_name, media_id),
+            )
+            c.commit()
+
     def count_media(self) -> int:
         row = self._conn().execute("SELECT COUNT(*) AS c FROM media WHERE trashed=0").fetchone()
         return int(row["c"]) if row else 0
@@ -275,8 +396,9 @@ class HubDB:
                 INSERT INTO media (
                     rel_path, category, exif_year, exif_ym, camera_model,
                     media_kind, ext, size, width, height, sha256,
-                    favorite, trashed, trashed_from, added_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '', ?)
+                    favorite, trashed, trashed_from, added_at,
+                    trip_name, source_group_id, taken_date
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '', ?, ?, ?, ?)
                 ON CONFLICT(rel_path) DO UPDATE SET
                     category=excluded.category,
                     exif_year=excluded.exif_year,
@@ -288,6 +410,9 @@ class HubDB:
                     width=excluded.width,
                     height=excluded.height,
                     sha256=CASE WHEN excluded.sha256 != '' THEN excluded.sha256 ELSE media.sha256 END,
+                    trip_name=CASE WHEN excluded.trip_name != '' THEN excluded.trip_name ELSE media.trip_name END,
+                    source_group_id=CASE WHEN excluded.source_group_id != '' THEN excluded.source_group_id ELSE media.source_group_id END,
+                    taken_date=CASE WHEN excluded.taken_date != '' THEN excluded.taken_date ELSE media.taken_date END,
                     trashed=0
                 """,
                 (
@@ -303,6 +428,9 @@ class HubDB:
                     int(item.get("height", 0)),
                     item.get("sha256", ""),
                     int(item.get("added_at", time.time())),
+                    item.get("trip_name", ""),
+                    item.get("source_group_id", ""),
+                    item.get("taken_date", ""),
                 ),
             )
             c.commit()
@@ -403,6 +531,7 @@ class HubDB:
             "trashed_bytes": int(trashed_row["s"] or 0),
             "years": years,
             "feature_categories": feature_cats,
+            "trips": self.list_trips(),
         }
 
     def get_months_for_year(self, year: str) -> list[dict[str, Any]]:
@@ -425,6 +554,7 @@ class HubDB:
         category: str = "",
         media_kind: str = "",
         q: str = "",
+        trip: str = "",
         month: int = 0,
         day: int = 0,
         shuffle: bool = False,
@@ -440,9 +570,9 @@ class HubDB:
             for tok in q_tokens:
                 pat = f"%{self._escape_like(tok)}%"
                 where_list.append(
-                    "(rel_path LIKE ? ESCAPE '\\' OR camera_model LIKE ? ESCAPE '\\' OR exif_ym LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')"
+                    "(rel_path LIKE ? ESCAPE '\\' OR camera_model LIKE ? ESCAPE '\\' OR exif_ym LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' OR trip_name LIKE ? ESCAPE '\\')"
                 )
-                param_list.extend([pat, pat, pat, pat])
+                param_list.extend([pat, pat, pat, pat, pat])
 
         if mode == "trashed":
             where_t = ["trashed=1"]
@@ -507,8 +637,17 @@ class HubDB:
             where.append("favorite=1")
         elif mode == "videos":
             where.append("media_kind='video'")
+        elif mode == "trips":
+            where.append("trip_name != ''")
+            if trip:
+                where.append("trip_name=?")
+                params.append(trip)
         elif mode in ("recent", "search"):
             pass
+
+        if trip and mode != "trips":
+            where.append("trip_name=?")
+            params.append(trip)
 
         if media_kind in ("photo", "video", "raw"):
             where.append("media_kind=?")
@@ -605,9 +744,9 @@ class HubDB:
         for tok in q_tokens:
             pat = f"%{self._escape_like(tok)}%"
             where.append(
-                "(rel_path LIKE ? ESCAPE '\\' OR camera_model LIKE ? ESCAPE '\\' OR exif_ym LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')"
+                "(rel_path LIKE ? ESCAPE '\\' OR camera_model LIKE ? ESCAPE '\\' OR exif_ym LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' OR trip_name LIKE ? ESCAPE '\\')"
             )
-            params.extend([pat, pat, pat, pat])
+            params.extend([pat, pat, pat, pat, pat])
         ws = " AND ".join(where)
         c = self._conn()
         total = int(c.execute(f"SELECT COUNT(*) FROM media WHERE {ws}", params).fetchone()[0])

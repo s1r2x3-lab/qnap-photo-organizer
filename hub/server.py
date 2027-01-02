@@ -498,7 +498,14 @@ class HubHandler(BaseHTTPRequestHandler):
             if role != "admin":
                 self._send_json(403, {"error": "admin only"})
                 return
-            self._send_json(200, {"users": db.list_line_users(), "counts": db.count_line_users_by_status()})
+            self._send_json(
+                200,
+                {
+                    "users": db.list_line_users(),
+                    "counts": db.count_line_users_by_status(),
+                    "groups": [g for g in db.list_line_groups() if not str(g.get("group_id", "")).startswith("user:")],
+                },
+            )
             return
 
         if path == "/api/stats":
@@ -530,6 +537,7 @@ class HubHandler(BaseHTTPRequestHandler):
                 category=(qs.get("category") or [""])[0],
                 media_kind=(qs.get("media_kind") or [""])[0],
                 q=(qs.get("q") or [""])[0],
+                trip=(qs.get("trip") or [""])[0],
                 month=month_val,
                 day=day_val,
                 shuffle=shuffle_val,
@@ -666,6 +674,20 @@ class HubHandler(BaseHTTPRequestHandler):
                 )
                 line_bot.push(target_uid, [welcome])
             self._send_json(200, {"ok": True, "user": updated})
+            return
+
+        if path == "/api/line/groups/update":
+            if role != "admin":
+                self._send_json(403, {"ok": False, "error": "僅限管理員操作"})
+                return
+            data = self._read_json_body(4096) or {}
+            gid = str(data.get("group_id") or "").strip()
+            st = str(data.get("status") or "").strip()
+            updated = db.set_line_group_status(gid, st, actor=uid)
+            if not updated:
+                self._send_json(400, {"ok": False, "error": "找不到該群組或狀態無效"})
+                return
+            self._send_json(200, {"ok": True, "group": updated})
             return
 
         if path == "/api/auth/password":
