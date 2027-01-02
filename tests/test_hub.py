@@ -460,6 +460,96 @@ class TestHub(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_group_stage_prompt_pick_existing_create_new_and_discard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "organized"
+            inbox = Path(td) / "inbox"
+            root.mkdir()
+            inbox.mkdir()
+            db = hub_db.HubDB(Path(td) / "hub.db", root)
+            try:
+                eng = backup_engine.BackupEngine(db=db, photo_root=root, inbox_dir=inbox)
+                gid = "C_stage_group_01"
+                db.upsert_line_group(gid, group_name="賴家旅遊團", default_status="approved", approved_by="U_admin")
+
+                replies: list[list] = []
+                pushes: list[tuple[str, list]] = []
+                bot = line_bot.LineBot(
+                    db=db,
+                    backup_engine=eng,
+                    photo_root=root,
+                    channel_secret="sec",
+                    channel_access_token="tok",
+                    allowed_user_ids={"U_admin"},
+                    notify_user_id="U_admin",
+                    public_base_url="https://example.ts.net",
+                    access_token="api-tok",
+                    sign_url_fn=lambda mid, k: f"https://example.ts.net/media/{k}/{mid}",
+                    trash_fn=lambda mid: (True, "ok"),
+                    restore_fn=lambda mid: (True, "ok"),
+                )
+                bot.group_prompt_delay_seconds = 0.0  # trigger picker manually in test
+                bot.reply = lambda rt, msgs, **kw: replies.append(msgs)  # type: ignore[method-assign]
+                bot.push = lambda to, msgs: (pushes.append((to, msgs)) or (True, "ok"))  # type: ignore[method-assign]
+
+                counter = [0]
+                def fake_dl(mid: str, ext: str, subdir: str = "line_uploads") -> Path:
+                    counter[0] += 1
+                    d = inbox / subdir
+                    d.mkdir(parents=True, exist_ok=True)
+                    p = d / f"img_{counter[0]}{ext}"
+                    p.write_bytes(_make_minimal_valid_jpeg(f"STAGE_{counter[0]}".encode()))
+                    return p
+
+                bot._download_line_media = fake_dl  # type: ignore[method-assign]
+
+                # 1) Send photo 1 in group -> staged ONLY, NOT yet archived in NAS!
+                bot._handle_event({"type": "message", "replyToken": "r1", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "message": {"type": "image", "id": "m1"}})
+                self.assertEqual(db.count_media(), 0)
+                self.assertEqual(len(db.get_pending_group_media(gid)), 1)
+
+                # Background inbox scanner must NOT steal group_pending files!
+                scan_res = eng.scan_inbox(min_age_seconds=0, source="auto_inbox")
+                self.assertEqual(scan_res["scanned"], 0)
+                self.assertEqual(db.count_media(), 0)
+
+                # 2) Trigger album picker -> offers New Album + Existing Date Directory + Discard
+                bot._push_group_album_picker(gid)
+                self.assertEqual(len(pushes), 1)
+                picker_json = json.dumps(pushes[0][1], ensure_ascii=False)
+                self.assertIn("新建出遊相簿目錄", picker_json)
+                self.assertIn("現有日期目錄", picker_json)
+                self.assertIn("這次先不存", picker_json)
+
+                # 3) Tap "新建出遊相簿目錄", then type plain album name "九份老街一日遊"
+                bot._handle_event({"type": "postback", "replyToken": "r2", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "postback": {"data": f"action=grp_new&gid={gid}"}})
+                bot._handle_event({"type": "message", "replyToken": "r3", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "message": {"type": "text", "text": "九份老街一日遊"}})
+                self.assertEqual(db.count_media(), 1)
+                self.assertEqual(len(db.get_pending_group_media(gid)), 0)
+                trips = db.list_trips()
+                self.assertEqual(len(trips), 1)
+                self.assertIn("九份老街一日遊", trips[0]["trip_name"])
+
+                # 4) Send photo 2 -> picker now lists existing folder "九份老街一日遊" as index 0!
+                bot._handle_event({"type": "message", "replyToken": "r4", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "message": {"type": "image", "id": "m2"}})
+                self.assertEqual(db.count_media(), 1)
+                bot._push_group_album_picker(gid)
+                self.assertIn("九份老街一日遊", json.dumps(pushes[-1][1], ensure_ascii=False))
+
+                # 5) Tap existing folder index 0 -> photo 2 archived into the same existing album!
+                bot._handle_event({"type": "postback", "replyToken": "r5", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "postback": {"data": f"action=grp_pick&gid={gid}&i=0"}})
+                self.assertEqual(db.count_media(), 2)
+                self.assertEqual(db.list_trips()[0]["count"], 2)
+
+                # 6) Send photo 3 (meme) -> tap Discard -> removed from staging, NOT stored in NAS!
+                bot._handle_event({"type": "message", "replyToken": "r6", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "message": {"type": "image", "id": "m3"}})
+                self.assertEqual(len(db.get_pending_group_media(gid)), 1)
+                bot._handle_event({"type": "postback", "replyToken": "r7", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "postback": {"data": f"action=grp_discard&gid={gid}"}})
+                self.assertEqual(len(db.get_pending_group_media(gid)), 0)
+                self.assertEqual(db.count_media(), 2)
+            finally:
+                db.close()
+
     def test_http_endpoints_login_password_batch_and_purge(self) -> None:
         # Ingest 2 distinct photos into module-level server.backup_engine
         f_a = server.INBOX_DIR / "IMG_20240102_100000.jpg"

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 MEDIA_ROOT_PREFIXES = ("01_相片_依年份", "01_相片_依特徵_無日期", "02_影片", "03_RAW原始檔")
-SKIP_DIRS = {"@Recycle", ".@__thumb", ".streams", "@Recently-Snapshot", "_整理報告與還原紀錄", "_待刪暫存區", "_重複略過紀錄"}
+SKIP_DIRS = {"@Recycle", ".@__thumb", ".streams", "@Recently-Snapshot", "_整理報告與還原紀錄", "_待刪暫存區", "_重複略過紀錄", "group_pending"}
 
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".heic", ".heif"}
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".3gp", ".mts", ".m2ts", ".wmv", ".mpg", ".mpeg"}
@@ -125,11 +125,22 @@ class HubDB:
                     created_at INTEGER NOT NULL DEFAULT 0,
                     active_trip_name TEXT NOT NULL DEFAULT '',
                     active_trip_date TEXT NOT NULL DEFAULT '',
-                    active_trip_updated_at INTEGER NOT NULL DEFAULT 0
+                    active_trip_updated_at INTEGER NOT NULL DEFAULT 0,
+                    awaiting_album_until INTEGER NOT NULL DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS pending_group_media (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_id TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    media_kind TEXT NOT NULL DEFAULT 'photo',
+                    size INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_pending_grp ON pending_group_media (group_id, id);
                 """
             )
-            # 安全平滑升級舊版 media 表（O(1) 新增欄位，不影響既有 11.4 萬筆資料）
+            # 安全平滑升級舊版 media / line_groups 表（O(1) 新增欄位）
             existing_cols = {str(r["name"]) for r in c.execute("PRAGMA table_info(media)").fetchall()}
             for col_name, col_def in (
                 ("trip_name", "TEXT NOT NULL DEFAULT ''"),
@@ -138,6 +149,9 @@ class HubDB:
             ):
                 if col_name not in existing_cols:
                     c.execute(f"ALTER TABLE media ADD COLUMN {col_name} {col_def}")
+            grp_cols = {str(r["name"]) for r in c.execute("PRAGMA table_info(line_groups)").fetchall()}
+            if "awaiting_album_until" not in grp_cols:
+                c.execute("ALTER TABLE line_groups ADD COLUMN awaiting_album_until INTEGER NOT NULL DEFAULT 0")
             c.execute("CREATE INDEX IF NOT EXISTS idx_media_trip ON media (trashed, trip_name)")
             c.commit()
 
@@ -333,6 +347,36 @@ class HubDB:
             c.commit()
             updated = c.execute("SELECT * FROM line_groups WHERE group_id=?", (group_id,)).fetchone()
             return dict(updated) if updated else None
+
+    def set_group_awaiting_album(self, group_id: str, until_ts: int) -> None:
+        with self._write_lock:
+            c = self._conn()
+            c.execute("UPDATE line_groups SET awaiting_album_until=? WHERE group_id=?", (int(until_ts), group_id))
+            c.commit()
+
+    def add_pending_group_media(self, group_id: str, file_path: str, media_kind: str, size: int) -> int:
+        with self._write_lock:
+            c = self._conn()
+            cur = c.execute(
+                "INSERT INTO pending_group_media (group_id, file_path, media_kind, size, created_at) VALUES (?, ?, ?, ?, ?)",
+                (group_id, file_path, media_kind, int(size), int(time.time())),
+            )
+            c.commit()
+            return int(cur.lastrowid or 0)
+
+    def get_pending_group_media(self, group_id: str) -> list[dict[str, Any]]:
+        rows = self._conn().execute(
+            "SELECT * FROM pending_group_media WHERE group_id=? ORDER BY id ASC",
+            (group_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_pending_group_media(self, group_id: str) -> int:
+        with self._write_lock:
+            c = self._conn()
+            cur = c.execute("DELETE FROM pending_group_media WHERE group_id=?", (group_id,))
+            c.commit()
+            return int(cur.rowcount or 0)
 
     def list_line_groups(self) -> list[dict[str, Any]]:
         rows = self._conn().execute(
