@@ -297,7 +297,7 @@ class TestHub(unittest.TestCase):
         self.assertEqual(spec["areas"][5]["action"]["type"], "postback")
         self.assertEqual(spec["areas"][5]["action"]["data"], "action=open_album")
         self.assertNotIn("tok123", json.dumps(spec))
-        asset = HUB_DIR / "assets" / "rich_menu_ios.jpg"
+        asset = HUB_DIR / "assets" / "rich_menu_ghibli.jpg"
         self.assertTrue(asset.is_file())
         self.assertLess(asset.stat().st_size, 1024 * 1024)
 

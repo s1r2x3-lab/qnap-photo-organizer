@@ -28,8 +28,8 @@ scp (Join-Path $RepoRoot "organize_photos.sh") "${Target}:${RemoteOrgDir}/organi
 
 # 2. 同步 Hub 程式碼、Rich Menu 圖檔與啟動腳本（不覆蓋 NAS 上的 .env 與 data/）
 scp (Join-Path $RepoRoot "hub\*.py") "${Target}:${RemoteAppDir}/app/"
-if (Test-Path (Join-Path $RepoRoot "hub\assets\rich_menu_ios.jpg")) {
-    scp (Join-Path $RepoRoot "hub\assets\rich_menu_ios.jpg") "${Target}:${RemoteAppDir}/app/assets/"
+if (Test-Path (Join-Path $RepoRoot "hub\assets\rich_menu_ghibli.jpg")) {
+    scp (Join-Path $RepoRoot "hub\assets\*.jpg") "${Target}:${RemoteAppDir}/app/assets/"
 }
 scp (Join-Path $RepoRoot "hub\start_hub.sh") (Join-Path $RepoRoot "hub\start_tailscale.sh") (Join-Path $RepoRoot "hub\start_tunnel.sh") "${Target}:${RemoteAppDir}/"
 
