@@ -145,27 +145,80 @@ class AuthManager:
             epoch = str(self._state.get("session_epoch") or "0")
         return f"{self.signing_secret}:session:{epoch}".encode("utf-8")
 
-    def create_session_cookie_value(self, ttl: int = SESSION_TTL_SECONDS) -> str:
+    def create_session_cookie_value(
+        self,
+        ttl: int = SESSION_TTL_SECONDS,
+        role: str = "admin",
+        uid: str = "web_admin",
+    ) -> str:
         exp = int(time.time()) + ttl
+        clean_role = role if role in ("admin", "editor", "viewer") else "viewer"
+        clean_uid = "".join(ch for ch in (uid or "web_admin") if ch.isalnum() or ch in ("_", "-"))[:64] or "web_admin"
         nonce = secrets.token_hex(8)
-        payload = f"v1.{exp}.{nonce}"
+        payload = f"v2.{exp}.{clean_role}.{clean_uid}.{nonce}"
         sig = hmac.new(self._session_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
         return f"{payload}.{sig}"
 
-    def verify_session_cookie(self, value: str) -> bool:
+    def parse_session_cookie(self, value: str) -> dict[str, str] | None:
         if not self.auth_enabled:
-            return True
+            return {"role": "admin", "uid": "web_admin"}
         if not value:
-            return False
+            return None
         parts = value.split(".")
-        if len(parts) != 4 or parts[0] != "v1" or not parts[1].isdigit():
-            return False
+        if len(parts) == 6 and parts[0] == "v2" and parts[1].isdigit():
+            exp = int(parts[1])
+            if exp < int(time.time()):
+                return None
+            role, uid = parts[2], parts[3]
+            if role not in ("admin", "editor", "viewer"):
+                return None
+            payload = f"{parts[0]}.{parts[1]}.{role}.{uid}.{parts[4]}"
+            expected = hmac.new(self._session_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+            if hmac.compare_digest(expected, parts[5]):
+                return {"role": role, "uid": uid}
+            return None
+        # Backward compatible v1 admin session
+        if len(parts) == 4 and parts[0] == "v1" and parts[1].isdigit():
+            exp = int(parts[1])
+            if exp < int(time.time()):
+                return None
+            payload = f"{parts[0]}.{parts[1]}.{parts[2]}"
+            expected = hmac.new(self._session_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+            if hmac.compare_digest(expected, parts[3]):
+                return {"role": "admin", "uid": "web_admin"}
+        return None
+
+    def verify_session_cookie(self, value: str) -> bool:
+        return self.parse_session_cookie(value) is not None
+
+    def create_magic_link_token(self, role: str, uid: str, ttl: int = 86400) -> str:
+        """產生限時角色簽章連結（給已授權家人在 LINE 內一鍵開啟相簿，不暴露 API Token）。"""
+        exp = int(time.time()) + ttl
+        clean_role = role if role in ("admin", "editor", "viewer") else "viewer"
+        clean_uid = "".join(ch for ch in (uid or "member") if ch.isalnum() or ch in ("_", "-"))[:64] or "member"
+        payload = f"ml1.{exp}.{clean_role}.{clean_uid}"
+        key = f"{self.signing_secret}:magic-link".encode("utf-8")
+        sig = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:28]
+        return f"{payload}.{sig}"
+
+    def verify_magic_link_token(self, token: str) -> dict[str, str] | None:
+        if not token:
+            return None
+        parts = token.split(".")
+        if len(parts) != 5 or parts[0] != "ml1" or not parts[1].isdigit():
+            return None
         exp = int(parts[1])
         if exp < int(time.time()):
-            return False
-        payload = f"{parts[0]}.{parts[1]}.{parts[2]}"
-        expected = hmac.new(self._session_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
-        return hmac.compare_digest(expected, parts[3])
+            return None
+        role, uid = parts[2], parts[3]
+        if role not in ("admin", "editor", "viewer"):
+            return None
+        payload = f"{parts[0]}.{parts[1]}.{role}.{uid}"
+        key = f"{self.signing_secret}:magic-link".encode("utf-8")
+        expected = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:28]
+        if hmac.compare_digest(expected, parts[4]):
+            return {"role": role, "uid": uid}
+        return None
 
     def verify_legacy_token_cookie(self, value: str) -> bool:
         """向下相容舊版 Cookie：一旦設定獨立密碼或輪替 Session 即自動失效。"""

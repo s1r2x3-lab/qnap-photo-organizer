@@ -308,6 +308,7 @@ line_bot = LineBot(
     sign_url_fn=build_signed_media_url,
     trash_fn=trash_media,
     restore_fn=restore_media,
+    magic_link_fn=lambda r, u: auth.create_magic_link_token(r, u),
 )
 
 
@@ -403,7 +404,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <button class="tab" data-mode="favorites">❤️ 收藏</button>
     <button class="tab" data-mode="recent">🆕 最新備份</button>
     <button class="tab" data-mode="trashed" id="tabTrashed">🗑️ 待刪暫存</button>
-    <button class="tab" data-mode="backup">⚙️ 備份・密碼・LINE</button>
+    <button class="tab" data-mode="backup" id="tabBackup">⚙️ 備份・成員・安全</button>
   </div>
 </header>
 
@@ -454,7 +455,8 @@ let state = {
   mode:'random', year:'', ym:'', category:'', q:'',
   month: NOW.getMonth() + 1, day: NOW.getDate(), otdShuffle: false,
   offset:0, limit:36, items:[], total:0, stats:null, curIdx:-1,
-  selectMode:false, selectedIds: new Set()
+  selectMode:false, selectedIds: new Set(),
+  role:'admin', isAdmin:true, canDelete:true
 };
 
 function toast(msg){
@@ -492,6 +494,18 @@ async function init(){
   if(qs.get('year')) state.year = qs.get('year');
   if(qs.get('ym')) state.ym = qs.get('ym');
   if(qs.get('q')){ state.q = qs.get('q'); document.getElementById('searchInput').value = state.q; }
+  const authSt = await api('/api/auth/status');
+  state.role = authSt.current_role || 'admin';
+  state.isAdmin = !!authSt.is_admin;
+  state.canDelete = !!authSt.can_delete;
+  if(!state.canDelete){
+    document.getElementById('tabTrashed').style.display = 'none';
+    if(state.mode === 'trashed') state.mode = 'random';
+  }
+  if(!state.isAdmin){
+    document.getElementById('tabBackup').style.display = 'none';
+    if(state.mode === 'backup') state.mode = 'random';
+  }
   await refreshStats();
   selectTab(state.mode, false);
   if(qs.get('open')){
@@ -649,10 +663,11 @@ function updateBatchBar(){
       <button class="btn btn-red" style="padding:5px 9px;font-size:12px;" onclick="runBatch('purge')" ${n===0?'disabled':''}>🔥 批次永久刪除</button>
     `;
   } else {
+    const delBtn = state.canDelete ? `<button class="btn btn-red" style="padding:5px 9px;font-size:12px;" onclick="runBatch('trash')" ${n===0?'disabled':''}>🗑️ 移至待刪</button>` : '';
     act.innerHTML = `
       <button class="btn btn-primary" style="padding:5px 9px;font-size:12px;" onclick="runBatch('favorite')" ${n===0?'disabled':''}>❤️ 收藏</button>
       <button class="btn" style="padding:5px 9px;font-size:12px;" onclick="runBatch('unfavorite')" ${n===0?'disabled':''}>🤍 取消收藏</button>
-      <button class="btn btn-red" style="padding:5px 9px;font-size:12px;" onclick="runBatch('trash')" ${n===0?'disabled':''}>🗑️ 移至待刪</button>
+      ${delBtn}
     `;
   }
 }
@@ -795,9 +810,11 @@ function openLb(idx){
   document.getElementById('lbInfo').innerHTML =
     `📅 ${escHtml(it.exif_ym||it.exif_year||'無日期')} ｜ 📷 ${escHtml(it.camera_model||'無相機資訊')} ｜ 📐 ${it.width||'?'}×${it.height||'?'} ｜ 💾 ${fmtSize(it.size)}<br><span style="color:#8b949e">📁 ${escHtml(it.rel_path)} ｜ 👆 左右滑動切圖・下滑關閉</span>`;
 
-  const trashBtns = it.trashed
-    ? `<button class="btn btn-green" onclick="doRestore(${it.id})">↩️ 還原</button><button class="btn btn-red" onclick="doPurgeOne(${it.id})">🔥 永久刪除</button>`
-    : `<button class="btn btn-red" onclick="doTrash(${it.id})">🗑️ 移至待刪</button>`;
+  const trashBtns = !state.canDelete
+    ? ''
+    : (it.trashed
+      ? `<button class="btn btn-green" onclick="doRestore(${it.id})">↩️ 還原</button><button class="btn btn-red" onclick="doPurgeOne(${it.id})">🔥 永久刪除</button>`
+      : `<button class="btn btn-red" onclick="doTrash(${it.id})">🗑️ 移至待刪</button>`);
   document.getElementById('lbActions').innerHTML = `
     <button class="btn" onclick="navLb(-1)" ${idx<=0?'disabled':''}>◀ 上一張</button>
     <button class="btn" onclick="doFav(${it.id})">${it.favorite?'❤️ 已收藏':'🤍 收藏'}</button>
@@ -903,10 +920,45 @@ document.getElementById('uploadInput').addEventListener('change', async e=>{
 });
 
 async function renderBackupPanel(){
-  const [d, authSt] = await Promise.all([api('/api/backup/status'), api('/api/auth/status')]);
+  const [d, authSt, famData] = await Promise.all([
+    api('/api/backup/status'),
+    api('/api/auth/status'),
+    state.isAdmin ? api('/api/line/users') : Promise.resolve({users:[]})
+  ]);
   const runsHtml = (d.recent_runs || []).map(r=>
     `<div class="kv"><span>${escHtml(r.run_at)} (${escHtml(r.source)})</span><span>+${r.archived_photos}照 / +${r.archived_videos}影 / 略過${r.duplicates}重複</span></div>`
   ).join('') || '<div style="color:var(--muted);font-size:13px;">尚無自動備份紀錄</div>';
+
+  const roleMap = {admin:'👑 管理員', editor:'⭐ 家人（完整權限）', viewer:'👀 家人（瀏覽＋備份）'};
+  const stMap = {approved:'✅ 已授權', pending:'⏳ 待審核', revoked:'🚫 已停權'};
+  const famRows = (famData.users || []).map(u=>{
+    const avatar = u.picture_url ? `<img src="${escHtml(u.picture_url)}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;">` : `<div style="width:34px;height:34px;border-radius:50%;background:#2b313a;display:flex;align-items:center;justify-content:center;">👤</div>`;
+    let btns = '';
+    if(u.role === 'admin'){
+      btns = `<span class="badge">最高管理員</span>`;
+    } else if(u.status === 'pending'){
+      btns = `<button class="btn btn-green" style="padding:4px 8px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','viewer')">✅ 核准(瀏覽)</button>
+              <button class="btn btn-primary" style="padding:4px 8px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','editor')">⭐ 完整</button>
+              <button class="btn btn-red" style="padding:4px 8px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','revoked','viewer')">❌</button>`;
+    } else if(u.status === 'approved'){
+      const nxtRole = u.role === 'viewer' ? 'editor' : 'viewer';
+      const nxtLbl = u.role === 'viewer' ? '⭐ 升完整' : '👀 改僅瀏覽';
+      btns = `<button class="btn" style="padding:4px 8px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','${nxtRole}')">${nxtLbl}</button>
+              <button class="btn btn-red" style="padding:4px 8px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','revoked','${escHtml(u.role)}')">🚫 停用</button>`;
+    } else {
+      btns = `<button class="btn btn-green" style="padding:4px 8px;font-size:11px;" onclick="updateFamilyUser('${escHtml(u.user_id)}','approved','viewer')">↩️ 重新授權</button>`;
+    }
+    return `<div class="kv" style="flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        ${avatar}
+        <div>
+          <div style="font-weight:600;">${escHtml(u.display_name || '未命名成員')}</div>
+          <div style="font-size:11px;color:var(--muted);">${stMap[u.status]||u.status} ｜ ${roleMap[u.role]||u.role}</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;">${btns}</div>
+    </div>`;
+  }).join('') || '<div style="color:var(--muted);font-size:13px;">尚無其他成員加入（家人加入 LINE 好友後會自動出現在此並推播通知你審核）</div>';
 
   const srcMap = {
     custom_file: '✅ 網頁自訂加密密碼（PBKDF2-SHA256）',
@@ -916,6 +968,13 @@ async function renderBackupPanel(){
   };
 
   document.getElementById('backupPanel').innerHTML = `
+    <div class="card">
+      <h3>👨‍👩‍👧‍👦 LINE 家人授權與成員管理</h3>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;line-height:1.5;">
+        家人加入 LINE 官方帳號後會先進入「⏳ 待審核」，你可在 LINE 推播卡或此處一鍵核准；停用後將立即中斷其 LINE 與網頁存取。
+      </p>
+      ${famRows}
+    </div>
     <div class="card">
       <h3>🔒 登入密碼與帳密分離安全設定</h3>
       <div class="kv"><span>帳密分離狀態</span><b>${authSt.separated ? '✅ 已分離（改密碼不影響 iPhone 自動備份）' : '⚠️ 尚未分離'}</b></div>
@@ -987,6 +1046,16 @@ async function renderBackupPanel(){
       ${runsHtml}
     </div>
   `;
+}
+
+async function updateFamilyUser(userId, status, role){
+  const r = await api('/api/line/users/update', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({user_id: userId, status, role})
+  });
+  toast(r.ok ? '✅ 已更新成員權限' : '⚠️ '+(r.error||'更新失敗'));
+  await renderBackupPanel();
 }
 
 function togglePwVis(){
@@ -1089,8 +1158,8 @@ class HubHandler(BaseHTTPRequestHandler):
     def _is_https(self) -> bool:
         return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
-    def _session_cookie_header(self) -> str:
-        val = auth.create_session_cookie_value(SESSION_TTL_SECONDS)
+    def _session_cookie_header(self, role: str = "admin", uid: str = "web_admin") -> str:
+        val = auth.create_session_cookie_value(SESSION_TTL_SECONDS, role=role, uid=uid)
         sec = "; Secure" if self._is_https() else ""
         return f"nas_photo_session={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}{sec}"
 
@@ -1129,28 +1198,49 @@ class HubHandler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
-    def _check_auth(self, qs: dict[str, list[str]]) -> tuple[bool, bool]:
-        """回傳 (是否授權通過, 是否需要設定簽章 Session Cookie)。"""
+    def _check_auth(self, qs: dict[str, list[str]]) -> tuple[bool, bool, str, str]:
+        """回傳 (是否授權通過, 是否需要設定簽章 Session Cookie, role, uid)。"""
         if not auth.auth_enabled:
-            return True, False
+            return True, False, "admin", "web_admin"
         tok_q = (qs.get("token") or [""])[0]
         if tok_q and auth.verify_api_token(tok_q):
-            return True, True
+            return True, True, "admin", "web_admin"
+        ml_q = (qs.get("ml") or [""])[0]
+        if ml_q:
+            ml_info = auth.verify_magic_link_token(ml_q)
+            if ml_info:
+                uid = ml_info["uid"]
+                role = ml_info["role"]
+                if uid != "web_admin":
+                    u = db.get_line_user(uid)
+                    if not u or u["status"] != "approved":
+                        return False, False, "", ""
+                    role = str(u.get("role") or "viewer")
+                return True, True, role, uid
         hdr_tok = self.headers.get("X-Access-Token", "")
         if hdr_tok and auth.verify_api_token(hdr_tok):
-            return True, False
+            return True, False, "admin", "web_admin"
         cookie_hdr = self.headers.get("Cookie", "")
         if cookie_hdr:
             ck = http.cookies.SimpleCookie()
             try:
                 ck.load(cookie_hdr)
             except http.cookies.CookieError:
-                return False, False
-            if "nas_photo_session" in ck and auth.verify_session_cookie(ck["nas_photo_session"].value):
-                return True, False
+                return False, False, "", ""
+            if "nas_photo_session" in ck:
+                sess = auth.parse_session_cookie(ck["nas_photo_session"].value)
+                if sess:
+                    uid = sess["uid"]
+                    role = sess["role"]
+                    if uid != "web_admin":
+                        u = db.get_line_user(uid)
+                        if not u or u["status"] != "approved":
+                            return False, False, "", ""
+                        role = str(u.get("role") or "viewer")
+                    return True, False, role, uid
             if "nas_photo_token" in ck and auth.verify_legacy_token_cookie(ck["nas_photo_token"].value):
-                return True, False
-        return False, False
+                return True, False, "admin", "web_admin"
+        return False, False, "", ""
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -1184,7 +1274,7 @@ class HubHandler(BaseHTTPRequestHandler):
             if len(parts) == 3 and parts[1] in ("thumb", "raw") and parts[2].isdigit():
                 kind = parts[1]
                 mid = int(parts[2])
-                authed, _ = self._check_auth(qs)
+                authed, _, _, _ = self._check_auth(qs)
                 sig_ok = verify_sig(mid, kind, (qs.get("sig") or [""])[0], (qs.get("exp") or [""])[0])
                 if not authed and not sig_ok:
                     self._send_text(401, "Unauthorized")
@@ -1194,7 +1284,7 @@ class HubHandler(BaseHTTPRequestHandler):
             self._send_text(404, "Not Found")
             return
 
-        authed, set_cookie = self._check_auth(qs)
+        authed, set_cookie, role, uid = self._check_auth(qs)
         if not authed:
             if path == "/":
                 self._send_text(200, LOGIN_HTML.replace("__ERR__", ""), "text/html; charset=utf-8")
@@ -1205,8 +1295,8 @@ class HubHandler(BaseHTTPRequestHandler):
         if path == "/":
             if set_cookie:
                 self.send_response(302)
-                self.send_header("Set-Cookie", self._session_cookie_header())
-                clean_qs = {k: v[0] for k, v in qs.items() if k != "token"}
+                self.send_header("Set-Cookie", self._session_cookie_header(role=role, uid=uid))
+                clean_qs = {k: v[0] for k, v in qs.items() if k not in ("token", "ml")}
                 loc = "/?" + urllib.parse.urlencode(clean_qs) if clean_qs else "/"
                 self.send_header("Location", loc)
                 self.send_header("Content-Length", "0")
@@ -1221,7 +1311,18 @@ class HubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/auth/status":
-            self._send_json(200, auth.get_status())
+            st = auth.get_status()
+            st["current_role"] = role
+            st["is_admin"] = role == "admin"
+            st["can_delete"] = role in ("admin", "editor")
+            self._send_json(200, st)
+            return
+
+        if path == "/api/line/users":
+            if role != "admin":
+                self._send_json(403, {"error": "admin only"})
+                return
+            self._send_json(200, {"users": db.list_line_users(), "counts": db.count_line_users_by_status()})
             return
 
         if path == "/api/stats":
@@ -1278,6 +1379,9 @@ class HubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/backup/status":
+            if role != "admin":
+                self._send_json(403, {"error": "admin only"})
+                return
             base_u = PUBLIC_BASE_URL or LAN_BASE_URL
             tok_q = f"?token={urllib.parse.quote(ACCESS_TOKEN)}" if ACCESS_TOKEN else ""
             self._send_json(
@@ -1357,12 +1461,41 @@ class HubHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True}, extra_cookies=self._clear_cookie_headers())
             return
 
-        authed, _ = self._check_auth(qs)
+        authed, _, role, uid = self._check_auth(qs)
         if not authed:
             self._send_json(401, {"error": "unauthorized"})
             return
 
+        if path == "/api/line/users/update":
+            if role != "admin":
+                self._send_json(403, {"ok": False, "error": "僅限管理員操作"})
+                return
+            data = self._read_json_body(4096) or {}
+            target_uid = str(data.get("user_id") or "").strip()
+            new_status = str(data.get("status") or "").strip()
+            new_role = str(data.get("role") or "").strip() or None
+            before = db.get_line_user(target_uid)
+            updated = db.set_line_user_access(target_uid, new_status, role=new_role, actor=uid)
+            if not updated:
+                self._send_json(400, {"ok": False, "error": "找不到該成員或狀態無效"})
+                return
+            # 若是由待審核／停權改為核准，同步推送歡迎卡片給家人
+            if before and before.get("status") != "approved" and updated.get("status") == "approved" and line_bot.is_configured:
+                t_name = updated.get("display_name") or "成員"
+                welcome = line_bot._build_toast_card(
+                    accent="#30D158",
+                    badge="WELCOME · 歡迎加入家庭相簿",
+                    title=f"🎉 {t_name}，您的授權已通過！",
+                    subtitle="管理員已開通您的家庭相簿存取權限，現在即可點選下方控制面板瀏覽回憶與傳圖備份！",
+                )
+                line_bot.push(target_uid, [welcome])
+            self._send_json(200, {"ok": True, "user": updated})
+            return
+
         if path == "/api/auth/password":
+            if role != "admin":
+                self._send_json(403, {"ok": False, "message": "僅限管理員修改登入密碼"})
+                return
             data = self._read_json_body(4096)
             if not data:
                 self._send_json(400, {"ok": False, "message": "無效的請求格式"})
@@ -1470,11 +1603,18 @@ class HubHandler(BaseHTTPRequestHandler):
             if not data or not isinstance(data.get("ids"), list):
                 self._send_json(400, {"ok": False, "error": "請提供 action 與 ids 清單"})
                 return
-            res = batch_media_action(str(data.get("action") or ""), data["ids"])
+            act = str(data.get("action") or "")
+            if act in ("trash", "restore", "purge") and role not in ("admin", "editor"):
+                self._send_json(403, {"ok": False, "error": "目前權限僅供瀏覽與備份，無法移除相片"})
+                return
+            res = batch_media_action(act, data["ids"])
             self._send_json(200 if res.get("ok") else 400, res)
             return
 
         if path == "/api/trash/purge":
+            if role not in ("admin", "editor"):
+                self._send_json(403, {"ok": False, "error": "僅限管理員或完整權限成員清空待刪區"})
+                return
             data = self._read_json_body(65536) or {}
             if data.get("all") is True:
                 res = purge_all_trashed(None)
@@ -1487,6 +1627,9 @@ class HubHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/purge/"):
+            if role not in ("admin", "editor"):
+                self._send_json(403, {"ok": False, "message": "目前權限無法永久刪除相片"})
+                return
             mid_s = path.split("/")[-1]
             if not mid_s.isdigit():
                 self._send_json(400, {"ok": False, "message": "無效的 ID"})
@@ -1502,12 +1645,18 @@ class HubHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/trash/"):
+            if role not in ("admin", "editor"):
+                self._send_json(403, {"ok": False, "message": "目前權限無法移至待刪暫存區"})
+                return
             mid = int(path.split("/")[-1])
             ok, msg = trash_media(mid)
             self._send_json(200, {"ok": ok, "message": msg})
             return
 
         if path.startswith("/api/restore/"):
+            if role not in ("admin", "editor"):
+                self._send_json(403, {"ok": False, "message": "目前權限無法還原相片"})
+                return
             mid = int(path.split("/")[-1])
             ok, msg = restore_media(mid)
             self._send_json(200, {"ok": ok, "message": msg})

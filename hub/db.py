@@ -102,6 +102,20 @@ class HubDB:
                     k TEXT PRIMARY KEY,
                     v TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS line_users (
+                    user_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    picture_url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    role TEXT NOT NULL DEFAULT 'viewer',
+                    requested_at INTEGER NOT NULL DEFAULT 0,
+                    approved_at INTEGER NOT NULL DEFAULT 0,
+                    approved_by TEXT NOT NULL DEFAULT '',
+                    last_seen_at INTEGER NOT NULL DEFAULT 0,
+                    last_notified_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_line_users_status ON line_users (status, requested_at DESC);
                 """
             )
             c.commit()
@@ -115,6 +129,127 @@ class HubDB:
             c = self._conn()
             c.execute("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, value))
             c.commit()
+
+    # --- LINE 家人成員與授權管理 ---
+
+    def ensure_line_admins(self, admin_ids: set[str]) -> None:
+        now = int(time.time())
+        clean = [u.strip() for u in admin_ids if u and u.strip()]
+        if not clean:
+            return
+        with self._write_lock:
+            c = self._conn()
+            for uid in clean:
+                c.execute(
+                    """
+                    INSERT INTO line_users (user_id, display_name, status, role, requested_at, approved_at, approved_by, last_seen_at)
+                    VALUES (?, '管理員', 'approved', 'admin', ?, ?, 'system', ?)
+                    ON CONFLICT(user_id) DO UPDATE SET status='approved', role='admin'
+                    """,
+                    (uid, now, now, now),
+                )
+            c.commit()
+
+    def get_line_user(self, user_id: str) -> dict[str, Any] | None:
+        if not user_id:
+            return None
+        row = self._conn().execute("SELECT * FROM line_users WHERE user_id=?", (user_id,)).fetchone()
+        return dict(row) if row else None
+
+    def upsert_line_user_request(
+        self,
+        user_id: str,
+        display_name: str = "",
+        picture_url: str = "",
+        default_status: str = "pending",
+        default_role: str = "viewer",
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        with self._write_lock:
+            c = self._conn()
+            existing = c.execute("SELECT * FROM line_users WHERE user_id=?", (user_id,)).fetchone()
+            if existing is None:
+                c.execute(
+                    """
+                    INSERT INTO line_users (
+                        user_id, display_name, picture_url, status, role,
+                        requested_at, approved_at, last_seen_at, last_notified_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    (
+                        user_id,
+                        display_name or "新成員",
+                        picture_url or "",
+                        default_status,
+                        default_role,
+                        now,
+                        now if default_status == "approved" else 0,
+                        now,
+                    ),
+                )
+            else:
+                new_name = display_name or existing["display_name"]
+                new_pic = picture_url or existing["picture_url"]
+                c.execute(
+                    "UPDATE line_users SET display_name=?, picture_url=?, last_seen_at=? WHERE user_id=?",
+                    (new_name, new_pic, now, user_id),
+                )
+            c.commit()
+            row = c.execute("SELECT * FROM line_users WHERE user_id=?", (user_id,)).fetchone()
+            return dict(row)
+
+    def mark_line_user_notified(self, user_id: str) -> None:
+        with self._write_lock:
+            c = self._conn()
+            c.execute("UPDATE line_users SET last_notified_at=? WHERE user_id=?", (int(time.time()), user_id))
+            c.commit()
+
+    def set_line_user_access(
+        self,
+        user_id: str,
+        status: str,
+        role: str | None = None,
+        actor: str = "admin",
+    ) -> dict[str, Any] | None:
+        if status not in ("approved", "pending", "revoked"):
+            return None
+        now = int(time.time())
+        with self._write_lock:
+            c = self._conn()
+            row = c.execute("SELECT * FROM line_users WHERE user_id=?", (user_id,)).fetchone()
+            if not row:
+                return None
+            # 不允許透過此方法降級或停用系統管理員
+            if row["role"] == "admin" and (status != "approved" or (role and role != "admin")):
+                return dict(row)
+            new_role = role if role in ("admin", "editor", "viewer") else row["role"]
+            approved_at = now if status == "approved" else int(row["approved_at"] or 0)
+            c.execute(
+                "UPDATE line_users SET status=?, role=?, approved_at=?, approved_by=? WHERE user_id=?",
+                (status, new_role, approved_at, actor, user_id),
+            )
+            c.commit()
+            updated = c.execute("SELECT * FROM line_users WHERE user_id=?", (user_id,)).fetchone()
+            return dict(updated) if updated else None
+
+    def list_line_users(self) -> list[dict[str, Any]]:
+        rows = self._conn().execute(
+            """
+            SELECT * FROM line_users
+            ORDER BY
+              CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+              CASE role WHEN 'admin' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END,
+              last_seen_at DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_line_users_by_status(self) -> dict[str, int]:
+        rows = self._conn().execute("SELECT status, COUNT(*) AS c FROM line_users GROUP BY status").fetchall()
+        out = {"pending": 0, "approved": 0, "revoked": 0}
+        for r in rows:
+            out[str(r["status"])] = int(r["c"])
+        return out
 
     def count_media(self) -> int:
         row = self._conn().execute("SELECT COUNT(*) AS c FROM media WHERE trashed=0").fetchone()

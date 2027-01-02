@@ -93,6 +93,7 @@ python3 /share/PhotoOrganizer/photo_organizer.py --undo "<輸出目錄>/_整理�
   - **固定底部 iPhone 控制面板（Rich Menu）**：6 格 iOS 深色玻璃 Bento 卡片（`隨機回憶`、`那年今日`、`時間軸年份`、`我的收藏`、`備份與狀態`、`開啟相簿 App`），免打字一鍵操作。
   - **5 張橫向滑動回憶輪播（Flex Carousel）**：像 iPhone 相簿一樣左右滑動看圖、一鍵 `❤️ 收藏`／`🗑️ 待刪`（附誤按復原卡）、點擊相片直開原檔，以及直接輸入相機／關鍵字搜尋。
   - **視覺化時間軸與空間儀表板**：3 欄快速選年按鈕、仿 iPhone 儲存空間進度條、傳圖備份即時預覽通知卡。
+  - **👨‍👩‍👧‍👦 家人授權審核與角色分級**：新家人加入官方帳號後自動進入「待審核」並即時推送附頭像的 iOS 審核卡給管理員；支援一鍵核准為「瀏覽＋備份（不可刪檔）」或「完整權限」，停用後立即中斷其 LINE 與網頁相簿存取（限時簽章 Magic Link，絕不外洩 API Token）。
 - **🔒 永久免費短網址（Tailscale Funnel）**：`hub/start_tailscale.sh` 採 Userspace 模式（免 `/dev/net/tun`、免改路由器 Port），自動配發 Let's Encrypt HTTPS 憑證。
 
 ---

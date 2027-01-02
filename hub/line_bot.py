@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LINE Messaging API Apple iOS 風格互動模組（純標準函式庫，支援 5 張滑動回憶輪播、時間軸年份卡、iOS 空間儀表板、傳圖備份卡與 Rich Menu 連動）。"""
+"""LINE Messaging API Apple iOS 風格互動模組（含家人授權審核機制、角色權限分級、5 張滑動輪播、時間軸年份卡與空間儀表板）。"""
 from __future__ import annotations
 
 import base64
@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import shutil
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +33,19 @@ IOS_PINK = "#FF375F"
 IOS_GREEN = "#30D158"
 IOS_ORANGE = "#FF9F0A"
 IOS_RED = "#FF453A"
+IOS_DARK_RED = "#5A1F24"
+
+ROLE_LABELS = {
+    "admin": "👑 管理者",
+    "editor": "⭐ 家人（完整權限）",
+    "viewer": "👀 家人（瀏覽＋備份）",
+}
+
+STATUS_LABELS = {
+    "approved": "✅ 已授權",
+    "pending": "⏳ 待審核",
+    "revoked": "🚫 已停權",
+}
 
 
 def fmt_size(b: int | float) -> str:
@@ -62,17 +76,18 @@ def years_ago_tag(yr: str) -> str:
     return ""
 
 
-def quick_reply_items() -> dict[str, Any]:
-    """精簡 iOS 底部膠囊快捷列（採 Postback 不洗版聊天室）。"""
-    return {
-        "items": [
-            {"type": "action", "action": {"type": "postback", "label": "✨ 換 5 張回憶", "data": "action=carousel_random"}},
-            {"type": "action", "action": {"type": "postback", "label": "📆 那年今日", "data": "action=onthisday"}},
-            {"type": "action", "action": {"type": "postback", "label": "📅 選年份", "data": "action=years"}},
-            {"type": "action", "action": {"type": "postback", "label": "❤️ 我的收藏", "data": "action=favorites"}},
-            {"type": "action", "action": {"type": "postback", "label": "📊 空間與備份", "data": "action=backup_panel"}},
-        ]
-    }
+def quick_reply_items(is_admin: bool = False) -> dict[str, Any]:
+    """精簡 iOS 底部膠囊快捷列（管理者專屬多出「家人管理」按鈕）。"""
+    items: list[dict[str, Any]] = [
+        {"type": "action", "action": {"type": "postback", "label": "✨ 換 5 張回憶", "data": "action=carousel_random"}},
+        {"type": "action", "action": {"type": "postback", "label": "📆 那年今日", "data": "action=onthisday"}},
+        {"type": "action", "action": {"type": "postback", "label": "📅 選年份", "data": "action=years"}},
+        {"type": "action", "action": {"type": "postback", "label": "❤️ 我的收藏", "data": "action=favorites"}},
+        {"type": "action", "action": {"type": "postback", "label": "📊 空間與備份", "data": "action=backup_panel"}},
+    ]
+    if is_admin:
+        items.append({"type": "action", "action": {"type": "postback", "label": "👥 家人管理", "data": "action=admin_users"}})
+    return {"items": items}
 
 
 class LineBot:
@@ -90,6 +105,7 @@ class LineBot:
         sign_url_fn: Callable[[int, str], str],
         trash_fn: Callable[[int], tuple[bool, str]],
         restore_fn: Callable[[int], tuple[bool, str]],
+        magic_link_fn: Callable[[str, str], str] | None = None,
     ):
         self.db = db
         self.backup = backup_engine
@@ -98,11 +114,18 @@ class LineBot:
         self.channel_access_token = channel_access_token.strip()
         self.allowed_user_ids = {u.strip() for u in allowed_user_ids if u.strip()}
         self.notify_user_id = notify_user_id.strip()
+        self.admin_user_ids = set(self.allowed_user_ids)
+        if self.notify_user_id:
+            self.admin_user_ids.add(self.notify_user_id)
         self.public_base_url = public_base_url.strip().rstrip("/")
         self.access_token = access_token.strip()
         self.sign_url_fn = sign_url_fn
         self.trash_fn = trash_fn
         self.restore_fn = restore_fn
+        self.magic_link_fn = magic_link_fn
+
+        if self.admin_user_ids:
+            self.db.ensure_line_admins(self.admin_user_ids)
 
     @property
     def is_configured(self) -> bool:
@@ -139,11 +162,24 @@ class LineBot:
             print(f"[LineBot] API error: {exc}", flush=True)
             return False, str(exc)
 
-    def reply(self, reply_token: str, messages: list[dict[str, Any]]) -> None:
+    def _fetch_profile(self, user_id: str) -> tuple[str, str]:
+        """從 LINE Messaging API 讀取成員顯示名稱與大頭貼（讓管理者審核時一眼認出家人）。"""
+        if not self.channel_access_token or not user_id:
+            return "", ""
+        url = f"https://api.line.me/v2/bot/profile/{urllib.parse.quote(user_id)}"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.channel_access_token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                return str(data.get("displayName") or ""), str(data.get("pictureUrl") or "")
+        except Exception:
+            return "", ""
+
+    def reply(self, reply_token: str, messages: list[dict[str, Any]], *, is_admin: bool = False, attach_qr: bool = True) -> None:
         if not messages:
             return
-        if "quickReply" not in messages[-1]:
-            messages[-1]["quickReply"] = quick_reply_items()
+        if attach_qr and "quickReply" not in messages[-1]:
+            messages[-1]["quickReply"] = quick_reply_items(is_admin=is_admin)
         self._api_post(
             "https://api.line.me/v2/bot/message/reply",
             {"replyToken": reply_token, "messages": messages[:5]},
@@ -157,6 +193,13 @@ class LineBot:
             "https://api.line.me/v2/bot/message/push",
             {"to": target, "messages": messages[:5]},
         )
+
+    def _push_to_admins(self, messages: list[dict[str, Any]]) -> None:
+        targets = set(self.admin_user_ids)
+        if not targets and self.notify_user_id:
+            targets.add(self.notify_user_id)
+        for uid in targets:
+            self.push(uid, messages)
 
     def _download_line_media(self, message_id: str, default_ext: str) -> Path:
         url = f"https://api-data.line.me/v2/bot/message/{message_id}/content"
@@ -183,10 +226,286 @@ class LineBot:
                 shutil.copyfileobj(resp, out, length=65536)
         return tmp_path
 
-    def _web_url(self, query: str = "") -> str:
+    def _web_url(self, query: str = "", *, role: str = "admin", uid: str = "web_admin") -> str:
         base = self.public_base_url or os.environ.get("LAN_BASE_URL", "http://localhost:8095").rstrip("/")
-        tok = f"token={urllib.parse.quote(self.access_token)}"
-        return f"{base}/?{tok}" + (f"&{query}" if query else "")
+        if self.magic_link_fn:
+            ml = self.magic_link_fn(role, uid)
+            auth_q = f"ml={urllib.parse.quote(ml)}"
+        else:
+            auth_q = f"token={urllib.parse.quote(self.access_token)}"
+        return f"{base}/?{auth_q}" + (f"&{query}" if query else "")
+
+    # ------------------------------------------------------------------
+    # 家人授權檢查與審核工作流
+    # ------------------------------------------------------------------
+
+    def _resolve_user(self, user_id: str) -> dict[str, Any]:
+        """解析目前 LINE 成員的授權狀態與角色；首次出現自動建立紀錄。"""
+        is_cfg_admin = user_id in self.admin_user_ids
+        rec = self.db.get_line_user(user_id)
+
+        if is_cfg_admin:
+            name = ""
+            pic = ""
+            if rec is None or not rec.get("display_name") or rec.get("display_name") == "管理員":
+                name, pic = self._fetch_profile(user_id)
+            rec = self.db.upsert_line_user_request(
+                user_id,
+                display_name=name or (rec["display_name"] if rec else "管理員"),
+                picture_url=pic or (rec["picture_url"] if rec else ""),
+                default_status="approved",
+                default_role="admin",
+            )
+            if rec["role"] != "admin" or rec["status"] != "approved":
+                self.db.ensure_line_admins({user_id})
+                rec = self.db.get_line_user(user_id) or rec
+            return rec
+
+        # 若系統尚未設定任何管理者（開放模式），則預設視為 approved admin 向下相容
+        if not self.admin_user_ids:
+            return self.db.upsert_line_user_request(
+                user_id, display_name="成員", default_status="approved", default_role="admin"
+            )
+
+        name = ""
+        pic = ""
+        if rec is None or not rec.get("display_name") or rec.get("display_name") == "新成員":
+            name, pic = self._fetch_profile(user_id)
+        return self.db.upsert_line_user_request(
+            user_id,
+            display_name=name,
+            picture_url=pic,
+            default_status="pending",
+            default_role="viewer",
+        )
+
+    def _handle_unauthorized_user(self, reply_token: str, user: dict[str, Any]) -> None:
+        uid = user["user_id"]
+        status = user["status"]
+        name = user.get("display_name") or "新成員"
+
+        if status == "revoked":
+            card = self._build_toast_card(
+                accent=IOS_RED,
+                badge="PRIVATE FAMILY NAS",
+                title="目前沒有相簿存取權限",
+                subtitle="此為私人家庭 NAS 相簿。若您是家人且需要重新開通，請直接聯繫管理員。",
+            )
+            self.reply(reply_token, [card], attach_qr=False)
+            return
+
+        # pending：回覆申請人並通知管理者（10 分鐘內防重複洗版通知）
+        now = int(time.time())
+        if now - int(user.get("last_notified_at") or 0) >= 600:
+            self.db.mark_line_user_notified(uid)
+            approval_card = self._build_approval_request_card(user)
+            self._push_to_admins([approval_card])
+
+        pending_card = self._build_toast_card(
+            accent=IOS_ORANGE,
+            badge="FAMILY ACCESS · 等待管理員審核",
+            title=f"{name}，已送出加入申請",
+            subtitle="已即時通知相簿管理員審核！通過後您會馬上收到歡迎通知，即可點選下方控制面板瀏覽家庭回憶與上傳備份。",
+        )
+        self.reply(reply_token, [pending_card], attach_qr=False)
+
+    def _build_approval_request_card(self, user: dict[str, Any]) -> dict[str, Any]:
+        """推送給管理者的 Apple iOS 新家人申請審核卡片（支援一鍵核准／分級／拒絕）。"""
+        uid = user["user_id"]
+        name = user.get("display_name") or "未命名成員"
+        pic = user.get("picture_url") or ""
+        req_time = datetime.fromtimestamp(int(user.get("requested_at") or time.time())).strftime("%Y-%m-%d %H:%M")
+
+        bubble: dict[str, Any] = {
+            "type": "bubble",
+            "size": "mega",
+            "styles": {
+                "body": {"backgroundColor": IOS_BG},
+                "footer": {"backgroundColor": IOS_BG, "separator": True, "separatorColor": IOS_SEP},
+            },
+            "body": {
+                "type": "box",
+                "layout": "vertical",
+                "paddingAll": "18px",
+                "spacing": "md",
+                "contents": [
+                    {"type": "text", "text": "FAMILY REQUEST · 家人存取申請", "size": "xxs", "weight": "bold", "color": IOS_ORANGE},
+                    {
+                        "type": "box",
+                        "layout": "horizontal",
+                        "spacing": "md",
+                        "alignItems": "center",
+                        "contents": [
+                            *(
+                                [
+                                    {
+                                        "type": "image",
+                                        "url": pic,
+                                        "size": "sm",
+                                        "aspectRatio": "1:1",
+                                        "aspectMode": "cover",
+                                        "flex": 0,
+                                    }
+                                ]
+                                if pic.startswith("https://")
+                                else []
+                            ),
+                            {
+                                "type": "box",
+                                "layout": "vertical",
+                                "flex": 1,
+                                "contents": [
+                                    {"type": "text", "text": name, "size": "lg", "weight": "bold", "color": IOS_TEXT, "wrap": True},
+                                    {"type": "text", "text": f"申請時間：{req_time}", "size": "xs", "color": IOS_TEXT_SUB, "margin": "xs"},
+                                    {"type": "text", "text": f"ID: {uid[:14]}...", "size": "xxs", "color": IOS_TEXT_MUTE},
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "type": "text",
+                        "text": "請選擇要授予此家人的相簿權限（「瀏覽＋備份」最安全，可看圖與傳圖備份但無法刪檔）：",
+                        "size": "xs",
+                        "color": IOS_TEXT_SUB,
+                        "wrap": True,
+                    },
+                ],
+            },
+            "footer": {
+                "type": "box",
+                "layout": "vertical",
+                "spacing": "sm",
+                "paddingAll": "12px",
+                "contents": [
+                    {
+                        "type": "button",
+                        "style": "primary",
+                        "color": IOS_GREEN,
+                        "height": "sm",
+                        "action": {"type": "postback", "label": "✅ 核准（瀏覽＋傳圖備份）", "data": f"action=admin_approve&uid={uid}&role=viewer"},
+                    },
+                    {
+                        "type": "button",
+                        "style": "primary",
+                        "color": IOS_BLUE,
+                        "height": "sm",
+                        "action": {"type": "postback", "label": "⭐ 核准（完整權限：可待刪）", "data": f"action=admin_approve&uid={uid}&role=editor"},
+                    },
+                    {
+                        "type": "button",
+                        "style": "primary",
+                        "color": IOS_DARK_RED,
+                        "height": "sm",
+                        "action": {"type": "postback", "label": "❌ 拒絕存取", "data": f"action=admin_reject&uid={uid}"},
+                    },
+                ],
+            },
+        }
+        return {"type": "flex", "altText": f"🔔 新家人申請加入相簿：{name}", "contents": bubble}
+
+    def _build_family_management_carousel(self, admin_uid: str) -> dict[str, Any]:
+        """Apple Family Sharing 風格家人授權管理橫向輪播（僅管理者可見）。"""
+        users = self.db.list_line_users()
+        counts = self.db.count_line_users_by_status()
+
+        summary_card: dict[str, Any] = {
+            "type": "bubble",
+            "size": "kilo",
+            "styles": {
+                "body": {"backgroundColor": IOS_CTA_BG},
+                "footer": {"backgroundColor": IOS_CTA_BG, "separator": True, "separatorColor": "#233C63"},
+            },
+            "body": {
+                "type": "box",
+                "layout": "vertical",
+                "paddingAll": "18px",
+                "spacing": "sm",
+                "contents": [
+                    {"type": "text", "text": "FAMILY SHARING", "size": "xxs", "weight": "bold", "color": "#7CC4FA"},
+                    {"type": "text", "text": "家人授權管理中心", "size": "lg", "weight": "bold", "color": IOS_TEXT},
+                    {"type": "text", "text": f"✅ 已授權：{counts['approved']} 人\n⏳ 待審核：{counts['pending']} 人\n🚫 已停權：{counts['revoked']} 人", "size": "sm", "color": "#D6E6FF", "wrap": True, "margin": "md"},
+                    {"type": "text", "text": "往右滑動管理每位成員權限，或邀請家人加入本官方帳號後即會自動跳出審核通知。", "size": "xxs", "color": "#9CC0F5", "wrap": True, "margin": "md"},
+                ],
+            },
+            "footer": {
+                "type": "box",
+                "layout": "vertical",
+                "paddingAll": "10px",
+                "contents": [
+                    {
+                        "type": "button",
+                        "style": "primary",
+                        "color": IOS_BLUE,
+                        "height": "sm",
+                        "action": {"type": "uri", "label": "🌐 網頁版成員管理", "uri": self._web_url("mode=backup", role="admin", uid=admin_uid)},
+                    }
+                ],
+            },
+        }
+
+        bubbles: list[dict[str, Any]] = [summary_card]
+        for u in users[:9]:
+            uid = u["user_id"]
+            name = u.get("display_name") or "未命名成員"
+            status = u.get("status") or "pending"
+            role = u.get("role") or "viewer"
+            is_mgr = role == "admin"
+            badge_color = IOS_ORANGE if status == "pending" else (IOS_RED if status == "revoked" else (IOS_BLUE if is_mgr else IOS_GREEN))
+            status_txt = ROLE_LABELS.get(role, role) if status == "approved" else STATUS_LABELS.get(status, status)
+
+            btns: list[dict[str, Any]] = []
+            if is_mgr:
+                btns.append({"type": "text", "text": "👑 系統最高管理員", "size": "xs", "color": IOS_TEXT_MUTE, "align": "center"})
+            elif status == "pending":
+                btns.append({"type": "button", "style": "primary", "color": IOS_GREEN, "height": "sm", "action": {"type": "postback", "label": "✅ 核准（瀏覽＋備份）", "data": f"action=admin_approve&uid={uid}&role=viewer"}})
+                btns.append({"type": "button", "style": "primary", "color": IOS_BLUE, "height": "sm", "action": {"type": "postback", "label": "⭐ 核准（完整權限）", "data": f"action=admin_approve&uid={uid}&role=editor"}})
+                btns.append({"type": "button", "style": "primary", "color": IOS_DARK_RED, "height": "sm", "action": {"type": "postback", "label": "❌ 拒絕", "data": f"action=admin_reject&uid={uid}"}})
+            elif status == "approved":
+                if role == "viewer":
+                    btns.append({"type": "button", "style": "primary", "color": IOS_BLUE, "height": "sm", "action": {"type": "postback", "label": "⭐ 升級為完整權限", "data": f"action=admin_role&uid={uid}&role=editor"}})
+                else:
+                    btns.append({"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "👀 改為瀏覽＋備份", "data": f"action=admin_role&uid={uid}&role=viewer"}})
+                btns.append({"type": "button", "style": "primary", "color": IOS_DARK_RED, "height": "sm", "action": {"type": "postback", "label": "🚫 停用權限", "data": f"action=admin_revoke&uid={uid}"}})
+            else:
+                btns.append({"type": "button", "style": "primary", "color": IOS_GREEN, "height": "sm", "action": {"type": "postback", "label": "↩️ 重新授權（瀏覽＋備份）", "data": f"action=admin_approve&uid={uid}&role=viewer"}})
+
+            m_bubble: dict[str, Any] = {
+                "type": "bubble",
+                "size": "kilo",
+                "styles": {
+                    "body": {"backgroundColor": IOS_BG},
+                    "footer": {"backgroundColor": IOS_BG, "separator": True, "separatorColor": IOS_SEP},
+                },
+                "body": {
+                    "type": "box",
+                    "layout": "vertical",
+                    "paddingAll": "16px",
+                    "spacing": "xs",
+                    "contents": [
+                        {"type": "text", "text": status_txt, "size": "xxs", "weight": "bold", "color": badge_color},
+                        {"type": "text", "text": name, "size": "lg", "weight": "bold", "color": IOS_TEXT, "wrap": True, "margin": "xs"},
+                        {"type": "text", "text": f"ID: {uid[:14]}...", "size": "xxs", "color": IOS_TEXT_MUTE},
+                    ],
+                },
+                "footer": {
+                    "type": "box",
+                    "layout": "vertical",
+                    "spacing": "xs",
+                    "paddingAll": "10px",
+                    "contents": btns,
+                },
+            }
+            if str(u.get("picture_url") or "").startswith("https://"):
+                m_bubble["hero"] = {
+                    "type": "image",
+                    "url": u["picture_url"],
+                    "size": "full",
+                    "aspectRatio": "4:3",
+                    "aspectMode": "cover",
+                }
+            bubbles.append(m_bubble)
+
+        return {"type": "flex", "altText": f"👥 家人授權管理（已授權 {counts['approved']} / 待審 {counts['pending']}）", "contents": {"type": "carousel", "contents": bubbles}}
 
     # ------------------------------------------------------------------
     # Apple Photos 風格 Flex Message 元件庫
@@ -199,8 +518,10 @@ class LineBot:
         badge_text: str = "精選回憶",
         badge_color: str = IOS_INDIGO,
         size: str = "kilo",
+        role: str = "admin",
+        uid: str = "web_admin",
     ) -> dict[str, Any]:
-        """單張 Apple Photos Dark Mode 相片卡片（用於 5 張滑動輪播或單張預覽）。"""
+        """單張 Apple Photos Dark Mode 相片卡片（依角色自動控制是否顯示待刪按鈕）。"""
         mid = int(item["id"])
         ym = item.get("exif_ym") or ""
         yr = item.get("exif_year") or (ym[:4] if len(ym) >= 4 else "")
@@ -214,7 +535,26 @@ class LineBot:
         fname = Path(item["rel_path"]).name
         fav_label = "❤️ 已收藏" if item.get("favorite") else "🤍 收藏"
         fav_bg = IOS_PINK if item.get("favorite") else IOS_ELEVATED
-        open_url = self._web_url(f"open={mid}")
+        open_url = self._web_url(f"open={mid}", role=role, uid=uid)
+
+        can_delete = role in ("admin", "editor")
+        second_btn = (
+            {
+                "type": "button",
+                "style": "primary",
+                "color": IOS_ELEVATED,
+                "height": "sm",
+                "action": {"type": "postback", "label": "🗑️ 待刪", "data": f"action=trash&id={mid}"},
+            }
+            if can_delete
+            else {
+                "type": "button",
+                "style": "primary",
+                "color": IOS_ELEVATED,
+                "height": "sm",
+                "action": {"type": "uri", "label": "🔍 看原圖", "uri": open_url},
+            }
+        )
 
         bubble: dict[str, Any] = {
             "type": "bubble",
@@ -233,45 +573,13 @@ class LineBot:
                         "type": "box",
                         "layout": "horizontal",
                         "contents": [
-                            {
-                                "type": "text",
-                                "text": tag_label,
-                                "size": "xxs",
-                                "weight": "bold",
-                                "color": badge_color,
-                                "flex": 1,
-                            },
-                            {
-                                "type": "text",
-                                "text": "點圖看原檔 ↗",
-                                "size": "xxs",
-                                "color": IOS_TEXT_MUTE,
-                                "align": "end",
-                            },
+                            {"type": "text", "text": tag_label, "size": "xxs", "weight": "bold", "color": badge_color, "flex": 1},
+                            {"type": "text", "text": "點圖看原檔 ↗", "size": "xxs", "color": IOS_TEXT_MUTE, "align": "end"},
                         ],
                     },
-                    {
-                        "type": "text",
-                        "text": date_title,
-                        "weight": "bold",
-                        "size": "lg",
-                        "color": IOS_TEXT,
-                        "margin": "xs",
-                    },
-                    {
-                        "type": "text",
-                        "text": meta_line,
-                        "size": "xs",
-                        "color": IOS_TEXT_SUB,
-                        "maxLines": 1,
-                    },
-                    {
-                        "type": "text",
-                        "text": fname,
-                        "size": "xxs",
-                        "color": IOS_TEXT_MUTE,
-                        "maxLines": 1,
-                    },
+                    {"type": "text", "text": date_title, "weight": "bold", "size": "lg", "color": IOS_TEXT, "margin": "xs"},
+                    {"type": "text", "text": meta_line, "size": "xs", "color": IOS_TEXT_SUB, "maxLines": 1},
+                    {"type": "text", "text": fname, "size": "xxs", "color": IOS_TEXT_MUTE, "maxLines": 1},
                 ],
             },
             "footer": {
@@ -287,13 +595,7 @@ class LineBot:
                         "height": "sm",
                         "action": {"type": "postback", "label": fav_label, "data": f"action=fav&id={mid}"},
                     },
-                    {
-                        "type": "button",
-                        "style": "primary",
-                        "color": IOS_ELEVATED,
-                        "height": "sm",
-                        "action": {"type": "postback", "label": "🗑️ 待刪", "data": f"action=trash&id={mid}"},
-                    },
+                    second_btn,
                 ],
             },
         }
@@ -323,10 +625,12 @@ class LineBot:
         web_query: str,
         next_postback: str,
         next_label: str = "✨ 再看 5 張",
+        role: str = "admin",
+        uid: str = "web_admin",
     ) -> dict[str, Any]:
         """iPhone 相簿橫向滑動回憶輪播（5 張相片卡 + 1 張探索更多終點卡）。"""
         bubbles = [
-            self._build_photo_bubble(it, badge_text=badge_text, badge_color=badge_color, size="kilo")
+            self._build_photo_bubble(it, badge_text=badge_text, badge_color=badge_color, size="kilo", role=role, uid=uid)
             for it in items[:5]
         ]
 
@@ -342,30 +646,15 @@ class LineBot:
                 "paddingAll": "20px",
                 "contents": [
                     {"type": "text", "text": "📸", "size": "3xl", "align": "center"},
-                    {
-                        "type": "text",
-                        "text": more_title,
-                        "weight": "bold",
-                        "size": "lg",
-                        "color": IOS_TEXT,
-                        "align": "center",
-                        "wrap": True,
-                    },
-                    {
-                        "type": "text",
-                        "text": more_sub,
-                        "size": "xs",
-                        "color": "#B6D4FE",
-                        "align": "center",
-                        "wrap": True,
-                    },
+                    {"type": "text", "text": more_title, "weight": "bold", "size": "lg", "color": IOS_TEXT, "align": "center", "wrap": True},
+                    {"type": "text", "text": more_sub, "size": "xs", "color": "#B6D4FE", "align": "center", "wrap": True},
                     {
                         "type": "button",
                         "style": "primary",
                         "color": IOS_BLUE,
                         "height": "sm",
                         "margin": "lg",
-                        "action": {"type": "uri", "label": "🌐 開啟相簿 App", "uri": self._web_url(web_query)},
+                        "action": {"type": "uri", "label": "🌐 開啟相簿 App", "uri": self._web_url(web_query, role=role, uid=uid)},
                     },
                     {
                         "type": "button",
@@ -381,11 +670,10 @@ class LineBot:
         return {"type": "flex", "altText": alt_text, "contents": {"type": "carousel", "contents": bubbles}}
 
     def _build_photo_flex(self, item: dict[str, Any], title_prefix: str = "📸 NAS 相簿回憶") -> dict[str, Any]:
-        """保留相容方法：單張精緻 Apple Photos 大卡片。"""
         bubble = self._build_photo_bubble(item, badge_text=title_prefix, badge_color=IOS_INDIGO, size="mega")
         return {"type": "flex", "altText": title_prefix, "contents": bubble}
 
-    def _build_years_hub(self) -> dict[str, Any]:
+    def _build_years_hub(self, *, role: str = "admin", uid: str = "web_admin") -> dict[str, Any]:
         """iPhone 相簿「時間軸年份」視覺化 3 欄快速選年卡。"""
         st = self.db.get_summary_stats()
         years = st["years"][:12]
@@ -451,15 +739,15 @@ class LineBot:
                         "style": "primary",
                         "color": IOS_BLUE,
                         "height": "sm",
-                        "action": {"type": "uri", "label": "🌐 在相簿 App 瀏覽完整時間軸", "uri": self._web_url("mode=year")},
+                        "action": {"type": "uri", "label": "🌐 在相簿 App 瀏覽完整時間軸", "uri": self._web_url("mode=year", role=role, uid=uid)},
                     }
                 ],
             },
         }
         return {"type": "flex", "altText": "📅 時間軸年份瀏覽", "contents": bubble}
 
-    def _build_status_dashboard(self) -> dict[str, Any]:
-        """iPhone 設定「儲存空間與自動備份儀表板」卡片。"""
+    def _build_status_dashboard(self, *, role: str = "admin", uid: str = "web_admin") -> dict[str, Any]:
+        """iPhone 設定「儲存空間與自動備份儀表板」卡片（管理者額外顯示家人管理入口）。"""
         st = self.db.get_summary_stats()
         disk = shutil.disk_usage(self.photo_root)
         used_pct = max(2, min(98, int(round((disk.used / disk.total) * 100)))) if disk.total > 0 else 10
@@ -467,6 +755,7 @@ class LineBot:
         pending = self.backup.count_inbox_pending()
         runs = self.db.recent_backup_runs(limit=1)
         last_run = f"{runs[0]['run_at']} (+{runs[0]['archived_photos']}照/+{runs[0]['archived_videos']}影)" if runs else "尚無自動備份紀錄"
+        is_admin = role == "admin"
 
         def _metric_tile(icon: str, label: str, val: str, accent: str) -> dict[str, Any]:
             return {
@@ -481,6 +770,47 @@ class LineBot:
                     {"type": "text", "text": val, "size": "lg", "weight": "bold", "color": accent, "margin": "xs"},
                 ],
             }
+
+        footer_btns: list[dict[str, Any]] = [
+            {
+                "type": "button",
+                "style": "primary",
+                "color": IOS_GREEN,
+                "height": "sm",
+                "action": {"type": "postback", "label": "📤 立即掃描歸檔收件匣", "data": "action=backup_now"},
+            }
+        ]
+        if is_admin:
+            uc = self.db.count_line_users_by_status()
+            pend_tag = f"・{uc['pending']} 待審" if uc["pending"] > 0 else ""
+            footer_btns.append(
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": IOS_INDIGO,
+                    "height": "sm",
+                    "action": {"type": "postback", "label": f"👥 家人授權管理（{uc['approved']} 人{pend_tag}）", "data": "action=admin_users"},
+                }
+            )
+            footer_btns.append(
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": IOS_ELEVATED,
+                    "height": "sm",
+                    "action": {"type": "uri", "label": "⚙️ 開啟自動備份與安全設定", "uri": self._web_url("mode=backup", role=role, uid=uid)},
+                }
+            )
+        else:
+            footer_btns.append(
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "color": IOS_BLUE,
+                    "height": "sm",
+                    "action": {"type": "uri", "label": "🌐 開啟家庭相簿 App", "uri": self._web_url("", role=role, uid=uid)},
+                }
+            )
 
         bubble: dict[str, Any] = {
             "type": "bubble",
@@ -505,14 +835,13 @@ class LineBot:
                                 "layout": "vertical",
                                 "flex": 1,
                                 "contents": [
-                                    {"type": "text", "text": "STORAGE & BACKUP", "size": "xxs", "weight": "bold", "color": IOS_GREEN},
+                                    {"type": "text", "text": f"STORAGE & BACKUP · {ROLE_LABELS.get(role, '')}", "size": "xxs", "weight": "bold", "color": IOS_GREEN},
                                     {"type": "text", "text": "QNAP NAS 儲存儀表板", "size": "lg", "weight": "bold", "color": IOS_TEXT, "margin": "xs"},
                                 ],
                             },
                             {"type": "text", "text": f"已用 {used_pct}%", "size": "sm", "weight": "bold", "color": IOS_BLUE, "align": "end"},
                         ],
                     },
-                    # iOS 風格磁碟進度條
                     {
                         "type": "box",
                         "layout": "horizontal",
@@ -564,22 +893,7 @@ class LineBot:
                 "layout": "vertical",
                 "spacing": "sm",
                 "paddingAll": "12px",
-                "contents": [
-                    {
-                        "type": "button",
-                        "style": "primary",
-                        "color": IOS_GREEN,
-                        "height": "sm",
-                        "action": {"type": "postback", "label": "📤 立即掃描歸檔收件匣", "data": "action=backup_now"},
-                    },
-                    {
-                        "type": "button",
-                        "style": "primary",
-                        "color": IOS_ELEVATED,
-                        "height": "sm",
-                        "action": {"type": "uri", "label": "⚙️ 開啟 iPhone 自動備份與密碼設定", "uri": self._web_url("mode=backup")},
-                    },
-                ],
+                "contents": footer_btns,
             },
         }
         return {"type": "flex", "altText": f"📊 NAS 剩餘 {fmt_size(disk.free)}｜共 {st['total']:,} 檔", "contents": bubble}
@@ -593,8 +907,9 @@ class LineBot:
         subtitle: str,
         buttons: list[dict[str, Any]] | None = None,
         hero_media_id: int | None = None,
+        role: str = "admin",
+        uid: str = "web_admin",
     ) -> dict[str, Any]:
-        """Apple iOS 通知橫幅風格精巧回饋卡片（支援操作按鈕與選填預覽圖）。"""
         bubble: dict[str, Any] = {
             "type": "bubble",
             "size": "kilo",
@@ -621,7 +936,7 @@ class LineBot:
                 "size": "full",
                 "aspectRatio": "4:3",
                 "aspectMode": "cover",
-                "action": {"type": "uri", "uri": self._web_url(f"open={hero_media_id}")},
+                "action": {"type": "uri", "uri": self._web_url(f"open={hero_media_id}", role=role, uid=uid)},
             }
         if buttons:
             bubble["footer"] = {
@@ -638,6 +953,7 @@ class LineBot:
             return
         disk = shutil.disk_usage(self.photo_root)
         sample = f"\n最新歸檔：{res['sample_paths'][0]}" if res.get("sample_paths") else ""
+        admin_uid = next(iter(self.admin_user_ids), "web_admin")
         card = self._build_toast_card(
             accent=IOS_GREEN,
             badge="AUTO BACKUP · 自動備份完成",
@@ -649,21 +965,22 @@ class LineBot:
                     "style": "primary",
                     "color": IOS_BLUE,
                     "height": "sm",
-                    "action": {"type": "uri", "label": "🆕 立即瀏覽最新備份", "uri": self._web_url("mode=recent")},
+                    "action": {"type": "uri", "label": "🆕 立即瀏覽最新備份", "uri": self._web_url("mode=recent", role="admin", uid=admin_uid)},
                 }
             ],
         )
-        card["quickReply"] = quick_reply_items()
+        card["quickReply"] = quick_reply_items(is_admin=True)
         self.push("", [card])
 
     # ------------------------------------------------------------------
-    # 高階動作回應器（同時供 Rich Menu Postback 與文字指令共用）
+    # 高階動作回應器
     # ------------------------------------------------------------------
 
-    def _reply_random_carousel(self, reply_token: str) -> None:
+    def _reply_random_carousel(self, reply_token: str, *, role: str, uid: str) -> None:
+        is_admin = role == "admin"
         items = self.db.pick_random_photos(count=5)
         if not items:
-            self.reply(reply_token, [self._build_toast_card(accent=IOS_ORANGE, badge="MEMORIES", title="尚無相片", subtitle="目前相簿中還沒有可抽樣的相片。")])
+            self.reply(reply_token, [self._build_toast_card(accent=IOS_ORANGE, badge="MEMORIES", title="尚無相片", subtitle="目前相簿中還沒有可抽樣的相片。")], is_admin=is_admin)
             return
         st = self.db.get_summary_stats()
         msg = self._build_photo_carousel(
@@ -672,14 +989,17 @@ class LineBot:
             badge_text="✨ 隨機回憶",
             badge_color=IOS_INDIGO,
             more_title="探索全部珍藏回憶",
-            more_sub=f"你的 NAS 共收錄 {st['photos']:,} 張相片與 {st['videos']:,} 支影片",
+            more_sub=f"家庭 NAS 共收錄 {st['photos']:,} 張相片與 {st['videos']:,} 支影片",
             web_query="mode=random",
             next_postback="action=carousel_random",
             next_label="✨ 再換 5 張回憶",
+            role=role,
+            uid=uid,
         )
-        self.reply(reply_token, [msg])
+        self.reply(reply_token, [msg], is_admin=is_admin)
 
-    def _reply_on_this_day(self, reply_token: str) -> None:
+    def _reply_on_this_day(self, reply_token: str, *, role: str, uid: str) -> None:
+        is_admin = role == "admin"
         now = datetime.now()
         items = self.db.pick_on_this_day_photos(now.month, now.day, count=5)
         _, total_m = self.db.query_media(mode="onthisday", month=now.month, day=now.day, limit=1)
@@ -687,6 +1007,7 @@ class LineBot:
             self.reply(
                 reply_token,
                 [self._build_toast_card(accent=IOS_ORANGE, badge="ON THIS DAY", title=f"找不到歷年 {now.month} 月回憶", subtitle="換個「隨機回憶」探索其他月份吧！")],
+                is_admin=is_admin,
             )
             return
         yrs = self.db.get_years_for_month(now.month)
@@ -701,22 +1022,25 @@ class LineBot:
             web_query="mode=onthisday",
             next_postback="action=onthisday",
             next_label="📆 再抽 5 張那年今月",
+            role=role,
+            uid=uid,
         )
-        self.reply(reply_token, [msg])
+        self.reply(reply_token, [msg], is_admin=is_admin)
 
-    def _reply_favorites(self, reply_token: str) -> None:
+    def _reply_favorites(self, reply_token: str, *, role: str, uid: str) -> None:
+        is_admin = role == "admin"
         items, total = self.db.pick_favorite_photos(count=5)
         if total == 0:
             card = self._build_toast_card(
                 accent=IOS_PINK,
                 badge="FAVORITES · 我的收藏",
                 title="還沒有收藏的相片",
-                subtitle="滑動「隨機回憶」並點擊下方 🤍 收藏，就能建立你的專屬精選相簿！",
+                subtitle="滑動「隨機回憶」並點擊下方 🤍 收藏，就能建立專屬精選相簿！",
                 buttons=[
                     {"type": "button", "style": "primary", "color": IOS_INDIGO, "height": "sm", "action": {"type": "postback", "label": "✨ 抽 5 張隨機回憶", "data": "action=carousel_random"}}
                 ],
             )
-            self.reply(reply_token, [card])
+            self.reply(reply_token, [card], is_admin=is_admin)
             return
         msg = self._build_photo_carousel(
             items,
@@ -728,10 +1052,13 @@ class LineBot:
             web_query="mode=favorites",
             next_postback="action=carousel_random",
             next_label="✨ 探索更多回憶",
+            role=role,
+            uid=uid,
         )
-        self.reply(reply_token, [msg])
+        self.reply(reply_token, [msg], is_admin=is_admin)
 
-    def _reply_year_or_ym(self, reply_token: str, year: str = "", ym: str = "") -> None:
+    def _reply_year_or_ym(self, reply_token: str, *, year: str = "", ym: str = "", role: str, uid: str) -> None:
+        is_admin = role == "admin"
         items = self.db.pick_random_photos(count=5, year=year, ym=ym)
         if ym:
             _, total = self.db.query_media(mode="year", ym=ym, limit=1)
@@ -749,6 +1076,7 @@ class LineBot:
             self.reply(
                 reply_token,
                 [self._build_toast_card(accent=IOS_BLUE, badge="TIMELINE", title=f"找不到 {label} 的相片", subtitle="點選「時間軸年份」查看有紀錄的年份。")],
+                is_admin=is_admin,
             )
             return
         msg = self._build_photo_carousel(
@@ -761,10 +1089,13 @@ class LineBot:
             web_query=q,
             next_postback=nxt,
             next_label=f"🎲 再抽 5 張 {label}",
+            role=role,
+            uid=uid,
         )
-        self.reply(reply_token, [msg])
+        self.reply(reply_token, [msg], is_admin=is_admin)
 
-    def _reply_search(self, reply_token: str, keyword: str) -> None:
+    def _reply_search(self, reply_token: str, keyword: str, *, role: str, uid: str) -> None:
+        is_admin = role == "admin"
         items, total = self.db.search_photos_for_line(keyword, count=5)
         if total == 0 or not items:
             card = self._build_toast_card(
@@ -777,7 +1108,7 @@ class LineBot:
                     {"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "📅 瀏覽時間軸年份", "data": "action=years"}},
                 ],
             )
-            self.reply(reply_token, [card])
+            self.reply(reply_token, [card], is_admin=is_admin)
             return
         q_enc = urllib.parse.quote(keyword)
         msg = self._build_photo_carousel(
@@ -790,10 +1121,27 @@ class LineBot:
             web_query=f"q={q_enc}",
             next_postback="action=carousel_random",
             next_label="✨ 換看隨機回憶",
+            role=role,
+            uid=uid,
         )
-        self.reply(reply_token, [msg])
+        self.reply(reply_token, [msg], is_admin=is_admin)
 
-    def _reply_backup_now(self, reply_token: str) -> None:
+    def _reply_open_album(self, reply_token: str, *, role: str, uid: str) -> None:
+        is_admin = role == "admin"
+        role_desc = ROLE_LABELS.get(role, "家庭成員")
+        card = self._build_toast_card(
+            accent=IOS_BLUE,
+            badge=f"QNAP PHOTOS APP · {role_desc}",
+            title="開啟專屬家庭相簿 App",
+            subtitle="已為您產生 24 小時專屬安全登入連結（支援全螢幕滑動看圖、影片串流、搜尋與上傳備份）。",
+            buttons=[
+                {"type": "button", "style": "primary", "color": IOS_BLUE, "height": "sm", "action": {"type": "uri", "label": "🌐 立即進入相簿 App", "uri": self._web_url("", role=role, uid=uid)}}
+            ],
+        )
+        self.reply(reply_token, [card], is_admin=is_admin)
+
+    def _reply_backup_now(self, reply_token: str, *, role: str, uid: str) -> None:
+        is_admin = role == "admin"
         res = self.backup.scan_inbox(min_age_seconds=3, source="line_trigger")
         disk = shutil.disk_usage(self.photo_root)
         added = res["archived_photos"] + res["archived_videos"]
@@ -811,11 +1159,11 @@ class LineBot:
                     "style": "primary",
                     "color": IOS_BLUE,
                     "height": "sm",
-                    "action": {"type": "uri", "label": "🆕 檢視最新備份", "uri": self._web_url("mode=recent")},
+                    "action": {"type": "uri", "label": "🆕 檢視最新備份", "uri": self._web_url("mode=recent", role=role, uid=uid)},
                 }
             ],
         )
-        self.reply(reply_token, [card])
+        self.reply(reply_token, [card], is_admin=is_admin)
 
     # ------------------------------------------------------------------
     # Webhook 事件分派
@@ -832,22 +1180,26 @@ class LineBot:
         source = ev.get("source") or {}
         user_id = source.get("userId", "")
         reply_token = ev.get("replyToken", "")
-        if not reply_token:
+        if not reply_token or not user_id:
             return
 
-        if self.allowed_user_ids and user_id not in self.allowed_user_ids:
-            self.reply(
-                reply_token,
-                [self._build_toast_card(accent=IOS_RED, badge="PRIVATE NAS", title="未授權存取", subtitle=f"此為私人 NAS 相簿助理。\n你的 userId：{user_id}")],
-            )
+        user = self._resolve_user(user_id)
+        if user["status"] != "approved":
+            self._handle_unauthorized_user(reply_token, user)
             return
 
-        if user_id:
+        role = str(user.get("role") or "viewer")
+        is_admin = role == "admin"
+        if is_admin:
             self.db.set_kv("last_line_user_id", user_id)
 
         ev_type = ev.get("type")
+        if ev_type == "follow":
+            self.reply(reply_token, [self._build_status_dashboard(role=role, uid=user_id)], is_admin=is_admin)
+            return
+
         if ev_type == "postback":
-            self._handle_postback(reply_token, ev.get("postback", {}).get("data", ""))
+            self._handle_postback(reply_token, ev.get("postback", {}).get("data", ""), role=role, uid=user_id)
             return
 
         if ev_type != "message":
@@ -871,13 +1223,15 @@ class LineBot:
                         title=Path(res["rel_path"]).name,
                         subtitle=f"📁 {res['category']}\n💾 {fmt_size(res['size'])} · SHA-256 確認為新檔",
                         hero_media_id=mid if is_photo else None,
+                        role=role,
+                        uid=user_id,
                         buttons=[
                             {
                                 "type": "button",
                                 "style": "primary",
                                 "color": IOS_BLUE,
                                 "height": "sm",
-                                "action": {"type": "uri", "label": "🔍 在相簿 App 檢視", "uri": self._web_url(f"open={mid}")},
+                                "action": {"type": "uri", "label": "🔍 在相簿 App 檢視", "uri": self._web_url(f"open={mid}", role=role, uid=user_id)},
                             }
                         ],
                     )
@@ -889,118 +1243,200 @@ class LineBot:
                         subtitle=f"SHA-256 完全相同，已自動略過不佔空間。\n📁 {res['existing_rel']}",
                     )
                 else:
-                    card = self._build_toast_card(
-                        accent=IOS_RED,
-                        badge="UPLOAD SKIPPED",
-                        title="檔案無法歸檔",
-                        subtitle=str(res.get("reason", "未知原因")),
-                    )
+                    card = self._build_toast_card(accent=IOS_RED, badge="UPLOAD SKIPPED", title="檔案無法歸檔", subtitle=str(res.get("reason", "未知原因")))
             except Exception as exc:
                 card = self._build_toast_card(accent=IOS_RED, badge="BACKUP ERROR", title="下載備份失敗", subtitle=str(exc))
-            self.reply(reply_token, [card])
+            self.reply(reply_token, [card], is_admin=is_admin)
             return
 
         if mtype != "text":
             self.reply(
                 reply_token,
                 [self._build_toast_card(accent=IOS_BLUE, badge="QNAP PHOTOS", title="支援傳圖秒速備份", subtitle="直接傳送相片／影片即可自動備份，或點選下方控制面板瀏覽相簿！")],
+                is_admin=is_admin,
             )
             return
 
         text = (msg.get("text") or "").strip()
         low = text.lower()
 
+        if is_admin and any(k in low for k in ("家人", "成員", "授權", "權限", "審核")):
+            self.reply(reply_token, [self._build_family_management_carousel(user_id)], is_admin=True)
+            return
+
         if any(k in low for k in ("那年今日", "歷史上的今天", "那年今月")):
-            self._reply_on_this_day(reply_token)
+            self._reply_on_this_day(reply_token, role=role, uid=user_id)
             return
 
         if any(k in low for k in ("隨機", "回憶", "看照片", "抽")):
-            self._reply_random_carousel(reply_token)
+            self._reply_random_carousel(reply_token, role=role, uid=user_id)
             return
 
         if any(k in low for k in ("狀態", "空間", "報告", "統計", "儀表板")):
-            self.reply(reply_token, [self._build_status_dashboard()])
+            self.reply(reply_token, [self._build_status_dashboard(role=role, uid=user_id)], is_admin=is_admin)
             return
 
         if any(k in low for k in ("備份", "掃描", "inbox")):
-            self._reply_backup_now(reply_token)
+            self._reply_backup_now(reply_token, role=role, uid=user_id)
             return
 
         if any(k in low for k in ("相簿", "網址", "review", "網頁", "app")):
-            card = self._build_toast_card(
-                accent=IOS_BLUE,
-                badge="QNAP PHOTOS APP",
-                title="開啟完整手機相簿",
-                subtitle="支援全螢幕左右滑動切圖、關鍵字搜尋、批次選取與高清影片串流。",
-                buttons=[
-                    {"type": "button", "style": "primary", "color": IOS_BLUE, "height": "sm", "action": {"type": "uri", "label": "🌐 立即開啟相簿 App", "uri": self._web_url()}}
-                ],
-            )
-            self.reply(reply_token, [card])
+            self._reply_open_album(reply_token, role=role, uid=user_id)
             return
 
         if "收藏" in low:
-            self._reply_favorites(reply_token)
+            self._reply_favorites(reply_token, role=role, uid=user_id)
             return
 
         cleaned = text.replace("年份", "").strip()
         if cleaned.isdigit() and len(cleaned) == 4:
-            self._reply_year_or_ym(reply_token, year=cleaned)
+            self._reply_year_or_ym(reply_token, year=cleaned, role=role, uid=user_id)
             return
 
         if len(cleaned) == 7 and cleaned[:4].isdigit() and cleaned[4] == "-" and cleaned[5:].isdigit():
-            self._reply_year_or_ym(reply_token, ym=cleaned)
+            self._reply_year_or_ym(reply_token, ym=cleaned, role=role, uid=user_id)
             return
 
         if "年份" in low or "時間軸" in low:
-            self.reply(reply_token, [self._build_years_hub()])
+            self.reply(reply_token, [self._build_years_hub(role=role, uid=user_id)], is_admin=is_admin)
             return
 
         if any(k in low for k in ("選單", "幫助", "help", "功能", "hi", "hello", "你好")):
-            self.reply(reply_token, [self._build_status_dashboard()])
+            self.reply(reply_token, [self._build_status_dashboard(role=role, uid=user_id)], is_admin=is_admin)
             return
 
-        # 其餘任意文字 → 智慧當作關鍵字搜尋相簿（相機品牌 / 檔名 / 年月）
-        self._reply_search(reply_token, text)
+        self._reply_search(reply_token, text, role=role, uid=user_id)
 
-    def _handle_postback(self, reply_token: str, data: str) -> None:
+    def _handle_postback(self, reply_token: str, data: str, *, role: str, uid: str) -> None:
         qs = urllib.parse.parse_qs(data)
         action = (qs.get("action") or [""])[0]
         mid_str = (qs.get("id") or ["0"])[0]
         mid = int(mid_str) if mid_str.isdigit() else 0
+        is_admin = role == "admin"
 
+        # --- 管理者專屬授權操作 ---
+        if action.startswith("admin_"):
+            if not is_admin:
+                self.reply(
+                    reply_token,
+                    [self._build_toast_card(accent=IOS_RED, badge="ADMIN ONLY", title="僅限管理員操作", subtitle="此功能僅供相簿管理員使用。")],
+                    is_admin=False,
+                )
+                return
+
+            if action == "admin_users":
+                self.reply(reply_token, [self._build_family_management_carousel(uid)], is_admin=True)
+                return
+
+            target_uid = (qs.get("uid") or [""])[0].strip()
+            target_role = (qs.get("role") or ["viewer"])[0].strip()
+
+            if action == "admin_approve" and target_uid:
+                updated = self.db.set_line_user_access(target_uid, "approved", role=target_role, actor=uid)
+                if not updated:
+                    self.reply(reply_token, [self._build_toast_card(accent=IOS_RED, badge="ERROR", title="找不到該成員紀錄", subtitle=target_uid)], is_admin=True)
+                    return
+                t_name = updated.get("display_name") or "成員"
+                r_label = ROLE_LABELS.get(updated["role"], updated["role"])
+                self.reply(
+                    reply_token,
+                    [
+                        self._build_toast_card(
+                            accent=IOS_GREEN,
+                            badge="APPROVED · 已核准加入",
+                            title=f"✅ 已開通 {t_name}",
+                            subtitle=f"目前權限：{r_label}\n已同步發送歡迎通知給對方！",
+                            buttons=[{"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "👥 查看所有成員", "data": "action=admin_users"}}],
+                        )
+                    ],
+                    is_admin=True,
+                )
+                welcome = self._build_toast_card(
+                    accent=IOS_GREEN,
+                    badge="WELCOME · 歡迎加入家庭相簿",
+                    title=f"🎉 {t_name}，您的授權已通過！",
+                    subtitle=f"您的權限：{r_label}\n現在點選下方控制面板，即可滑動瀏覽回憶、查看那年今日，或直接傳送相片／影片備份到家庭 NAS！",
+                    buttons=[{"type": "button", "style": "primary", "color": IOS_INDIGO, "height": "sm", "action": {"type": "postback", "label": "✨ 立刻抽 5 張家庭回憶", "data": "action=carousel_random"}}],
+                )
+                welcome["quickReply"] = quick_reply_items(is_admin=False)
+                self.push(target_uid, [welcome])
+                return
+
+            if action in ("admin_reject", "admin_revoke") and target_uid:
+                updated = self.db.set_line_user_access(target_uid, "revoked", actor=uid)
+                t_name = (updated.get("display_name") if updated else "") or target_uid[:12]
+                title = f"❌ 已拒絕 {t_name}" if action == "admin_reject" else f"🚫 已停用 {t_name} 的權限"
+                self.reply(
+                    reply_token,
+                    [
+                        self._build_toast_card(
+                            accent=IOS_ORANGE,
+                            badge="ACCESS REVOKED",
+                            title=title,
+                            subtitle="對方的 LINE 互動與相簿網頁登入已立即失效（隨時可於家人管理重新授權）。",
+                            buttons=[{"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "👥 查看所有成員", "data": "action=admin_users"}}],
+                        )
+                    ],
+                    is_admin=True,
+                )
+                return
+
+            if action == "admin_role" and target_uid and target_role in ("viewer", "editor"):
+                updated = self.db.set_line_user_access(target_uid, "approved", role=target_role, actor=uid)
+                t_name = (updated.get("display_name") if updated else "") or target_uid[:12]
+                r_label = ROLE_LABELS.get(target_role, target_role)
+                self.reply(
+                    reply_token,
+                    [
+                        self._build_toast_card(
+                            accent=IOS_BLUE,
+                            badge="ROLE UPDATED · 權限已更新",
+                            title=f"{t_name} → {r_label}",
+                            subtitle="新權限已立即生效。",
+                            buttons=[{"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "👥 查看所有成員", "data": "action=admin_users"}}],
+                        )
+                    ],
+                    is_admin=True,
+                )
+                return
+
+        # --- 一般互動操作 ---
         if action in ("carousel_random", "random"):
-            self._reply_random_carousel(reply_token)
+            self._reply_random_carousel(reply_token, role=role, uid=uid)
             return
 
         if action == "onthisday":
-            self._reply_on_this_day(reply_token)
+            self._reply_on_this_day(reply_token, role=role, uid=uid)
             return
 
         if action == "years":
-            self.reply(reply_token, [self._build_years_hub()])
+            self.reply(reply_token, [self._build_years_hub(role=role, uid=uid)], is_admin=is_admin)
             return
 
         if action == "year":
             yr = (qs.get("year") or [""])[0]
-            self._reply_year_or_ym(reply_token, year=yr)
+            self._reply_year_or_ym(reply_token, year=yr, role=role, uid=uid)
             return
 
         if action == "ym":
             ym = (qs.get("ym") or [""])[0]
-            self._reply_year_or_ym(reply_token, ym=ym)
+            self._reply_year_or_ym(reply_token, ym=ym, role=role, uid=uid)
             return
 
         if action == "favorites":
-            self._reply_favorites(reply_token)
+            self._reply_favorites(reply_token, role=role, uid=uid)
             return
 
         if action == "backup_panel":
-            self.reply(reply_token, [self._build_status_dashboard()])
+            self.reply(reply_token, [self._build_status_dashboard(role=role, uid=uid)], is_admin=is_admin)
             return
 
         if action == "backup_now":
-            self._reply_backup_now(reply_token)
+            self._reply_backup_now(reply_token, role=role, uid=uid)
+            return
+
+        if action == "open_album":
+            self._reply_open_album(reply_token, role=role, uid=uid)
             return
 
         if action == "fav" and mid > 0:
@@ -1011,16 +1447,21 @@ class LineBot:
                     badge="FAVORITES",
                     title="❤️ 已加入我的收藏",
                     subtitle="隨時可點底部「我的收藏」回味珍藏相片。",
-                    buttons=[
-                        {"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "❤️ 查看我的收藏", "data": "action=favorites"}}
-                    ],
+                    buttons=[{"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "❤️ 查看我的收藏", "data": "action=favorites"}}],
                 )
             else:
                 card = self._build_toast_card(accent=IOS_TEXT_SUB, badge="FAVORITES", title="🤍 已取消收藏", subtitle="已從收藏清單移除。")
-            self.reply(reply_token, [card])
+            self.reply(reply_token, [card], is_admin=is_admin)
             return
 
         if action == "trash" and mid > 0:
+            if role not in ("admin", "editor"):
+                self.reply(
+                    reply_token,
+                    [self._build_toast_card(accent=IOS_ORANGE, badge="PERMISSION", title="無法刪除相片", subtitle="您目前的權限為「瀏覽＋備份」，僅管理員或完整權限家人可移除相片。")],
+                    is_admin=False,
+                )
+                return
             ok, msg = self.trash_fn(mid)
             if ok:
                 card = self._build_toast_card(
@@ -1033,12 +1474,19 @@ class LineBot:
                         {"type": "button", "style": "primary", "color": IOS_ELEVATED, "height": "sm", "action": {"type": "postback", "label": "✨ 繼續看 5 張回憶", "data": "action=carousel_random"}},
                     ],
                 )
-                self.reply(reply_token, [card])
+                self.reply(reply_token, [card], is_admin=is_admin)
             else:
-                self.reply(reply_token, [self._build_toast_card(accent=IOS_RED, badge="NOTICE", title="無法移動", subtitle=msg)])
+                self.reply(reply_token, [self._build_toast_card(accent=IOS_RED, badge="NOTICE", title="無法移動", subtitle=msg)], is_admin=is_admin)
             return
 
         if action == "restore" and mid > 0:
+            if role not in ("admin", "editor"):
+                self.reply(
+                    reply_token,
+                    [self._build_toast_card(accent=IOS_ORANGE, badge="PERMISSION", title="僅管理員可還原", subtitle="您目前的權限為「瀏覽＋備份」。")],
+                    is_admin=False,
+                )
+                return
             ok, msg = self.restore_fn(mid)
             card = self._build_toast_card(
                 accent=IOS_GREEN if ok else IOS_RED,
@@ -1046,5 +1494,5 @@ class LineBot:
                 title="↩️ 已還原回原相簿" if ok else "還原失敗",
                 subtitle=msg,
             )
-            self.reply(reply_token, [card])
+            self.reply(reply_token, [card], is_admin=is_admin)
             return

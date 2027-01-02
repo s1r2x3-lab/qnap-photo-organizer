@@ -293,11 +293,113 @@ class TestHub(unittest.TestCase):
         self.assertEqual(spec["size"], {"width": 2500, "height": 1686})
         self.assertEqual(len(spec["areas"]), 6)
         self.assertEqual(spec["areas"][0]["action"]["data"], "action=carousel_random")
-        self.assertEqual(spec["areas"][5]["action"]["type"], "uri")
-        self.assertIn("https://example.ts.net/?token=tok123", spec["areas"][5]["action"]["uri"])
+        # Tile 6 must use postback (never leak raw ACCESS_TOKEN in public Rich Menu)
+        self.assertEqual(spec["areas"][5]["action"]["type"], "postback")
+        self.assertEqual(spec["areas"][5]["action"]["data"], "action=open_album")
+        self.assertNotIn("tok123", json.dumps(spec))
         asset = HUB_DIR / "assets" / "rich_menu_ios.jpg"
         self.assertTrue(asset.is_file())
         self.assertLess(asset.stat().st_size, 1024 * 1024)
+
+    def test_family_authorization_rbac_and_magic_link(self) -> None:
+        # 1) Seed admin + pending family member in server.db
+        server.db.ensure_line_admins({"U_admin_001"})
+        fam = server.db.upsert_line_user_request("U_family_001", display_name="Amanda", default_status="pending", default_role="viewer")
+        self.assertEqual(fam["status"], "pending")
+        self.assertEqual(fam["role"], "viewer")
+
+        # 2) Simulate LineBot approval workflow (with mocked push/reply)
+        sent_replies: list[tuple[str, list]] = []
+        sent_pushes: list[tuple[str, list]] = []
+        bot = line_bot.LineBot(
+            db=server.db,
+            backup_engine=server.backup_engine,
+            photo_root=server.PHOTO_ROOT,
+            channel_secret="sec",
+            channel_access_token="tok",
+            allowed_user_ids={"U_admin_001"},
+            notify_user_id="U_admin_001",
+            public_base_url="https://example.ts.net",
+            access_token="api-tok",
+            sign_url_fn=lambda mid, k: f"https://example.ts.net/media/{k}/{mid}",
+            trash_fn=server.trash_media,
+            restore_fn=server.restore_media,
+            magic_link_fn=lambda r, u: server.auth.create_magic_link_token(r, u),
+        )
+        bot.reply = lambda rt, msgs, **kw: sent_replies.append((rt, msgs))  # type: ignore[method-assign]
+        bot.push = lambda uid, msgs: (sent_pushes.append((uid, msgs)) or (True, "ok"))  # type: ignore[method-assign]
+
+        # Pending family member taps Rich Menu -> gets pending notice & pushes approval card to admin
+        bot._handle_event({"type": "postback", "replyToken": "rt1", "source": {"userId": "U_family_001"}, "postback": {"data": "action=carousel_random"}})
+        self.assertEqual(len(sent_replies), 1)
+        self.assertIn("等待管理員審核", json.dumps(sent_replies[0][1], ensure_ascii=False))
+        self.assertEqual(len(sent_pushes), 1)
+        self.assertEqual(sent_pushes[0][0], "U_admin_001")
+        self.assertIn("action=admin_approve&uid=U_family_001&role=viewer", json.dumps(sent_pushes[0][1], ensure_ascii=False))
+
+        # Pending member magic link must be rejected until approved
+        ml_viewer = server.auth.create_magic_link_token("viewer", "U_family_001")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.HubHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", f"/api/stats?ml={urllib.parse.quote(ml_viewer)}")
+            self.assertEqual(conn.getresponse().status, 401)
+            conn.close()
+
+            # Admin approves U_family_001 as viewer -> family member gets welcome push
+            bot._handle_event({"type": "postback", "replyToken": "rt2", "source": {"userId": "U_admin_001"}, "postback": {"data": "action=admin_approve&uid=U_family_001&role=viewer"}})
+            self.assertEqual(server.db.get_line_user("U_family_001")["status"], "approved")
+            self.assertTrue(any(uid == "U_family_001" for uid, _ in sent_pushes))
+
+            # Viewer redeems magic link -> gets viewer session cookie
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", f"/?ml={urllib.parse.quote(ml_viewer)}")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 302)
+            viewer_cookie = (resp.getheader("Set-Cookie") or "").split(";", 1)[0]
+            conn.close()
+
+            # Viewer CAN access /api/stats and /api/auth/status (can_delete=False, is_admin=False)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/auth/status", headers={"Cookie": viewer_cookie})
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            st = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(st["current_role"], "viewer")
+            self.assertFalse(st["is_admin"])
+            self.assertFalse(st["can_delete"])
+            conn.close()
+
+            # Viewer BLOCKED (403) from admin & destructive endpoints
+            for method, ep, payload in [
+                ("GET", "/api/line/users", None),
+                ("GET", "/api/backup/status", None),
+                ("POST", "/api/trash/1", None),
+                ("POST", "/api/trash/purge", json.dumps({"all": True})),
+                ("POST", "/api/batch", json.dumps({"action": "trash", "ids": [1]})),
+                ("POST", "/api/auth/password", json.dumps({"current_password": "x", "new_password": "yyyyyy"})),
+            ]:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                hdrs = {"Cookie": viewer_cookie}
+                if payload is not None:
+                    hdrs["Content-Type"] = "application/json"
+                conn.request(method, ep, body=payload, headers=hdrs)
+                self.assertEqual(conn.getresponse().status, 403, f"Expected 403 for viewer on {method} {ep}")
+                conn.close()
+
+            # Admin revokes U_family_001 -> existing viewer session cookie IMMEDIATELY invalidated (401)!
+            bot._handle_event({"type": "postback", "replyToken": "rt3", "source": {"userId": "U_admin_001"}, "postback": {"data": "action=admin_revoke&uid=U_family_001"}})
+            self.assertEqual(server.db.get_line_user("U_family_001")["status"], "revoked")
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/stats", headers={"Cookie": viewer_cookie})
+            self.assertEqual(conn.getresponse().status, 401)
+            conn.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
     def test_http_endpoints_login_password_batch_and_purge(self) -> None:
         # Ingest 2 distinct photos into module-level server.backup_engine
