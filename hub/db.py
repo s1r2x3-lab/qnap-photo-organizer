@@ -448,6 +448,40 @@ class HubDB:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def pick_favorite_photos(self, count: int = 5) -> tuple[list[dict[str, Any]], int]:
+        c = self._conn()
+        total = int(c.execute("SELECT COUNT(*) FROM media WHERE trashed=0 AND favorite=1").fetchone()[0])
+        rows = c.execute(
+            """
+            SELECT * FROM media
+            WHERE trashed=0 AND favorite=1 AND media_kind='photo' AND ext IN ('.jpg','.jpeg','.png')
+            ORDER BY id DESC LIMIT ?
+            """,
+            (count,),
+        ).fetchall()
+        return [dict(r) for r in rows], total
+
+    def search_photos_for_line(self, q: str, count: int = 5) -> tuple[list[dict[str, Any]], int]:
+        q_tokens = [tok for tok in q.strip().split() if tok][:6]
+        if not q_tokens:
+            return [], 0
+        where = ["trashed=0", "media_kind='photo'", "ext IN ('.jpg','.jpeg','.png')"]
+        params: list[Any] = []
+        for tok in q_tokens:
+            pat = f"%{self._escape_like(tok)}%"
+            where.append(
+                "(rel_path LIKE ? ESCAPE '\\' OR camera_model LIKE ? ESCAPE '\\' OR exif_ym LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pat, pat, pat, pat])
+        ws = " AND ".join(where)
+        c = self._conn()
+        total = int(c.execute(f"SELECT COUNT(*) FROM media WHERE {ws}", params).fetchone()[0])
+        rows = c.execute(
+            f"SELECT * FROM media WHERE {ws} ORDER BY exif_ym DESC, id DESC LIMIT ?",
+            (*params, count),
+        ).fetchall()
+        return [dict(r) for r in rows], total
+
     def pick_random_photos(self, count: int = 1, year: str = "", ym: str = "") -> list[dict[str, Any]]:
         c = self._conn()
         where = ["trashed=0", "media_kind='photo'", "ext IN ('.jpg','.jpeg','.png')"]

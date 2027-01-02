@@ -21,5 +21,5 @@ jobs:
           sh -n hub/start_tailscale.sh
           sh -n hub/start_tunnel.sh
           sh -n hub/deploy_from_pc.sh
-          python3 -m py_compile photo_organizer.py hub/auth.py hub/db.py hub/backup_engine.py hub/line_bot.py hub/server.py tests/test_photo_organizer.py tests/test_hub.py
+          python3 -m py_compile photo_organizer.py hub/auth.py hub/db.py hub/backup_engine.py hub/line_bot.py hub/server.py hub/setup_rich_menu.py tests/test_photo_organizer.py tests/test_hub.py
           python3 -m unittest discover -s tests -v

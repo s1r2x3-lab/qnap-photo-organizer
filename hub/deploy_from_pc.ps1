@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   跨電腦一鍵部署至 QNAP NAS（Windows PowerShell 版）：
   同步最新 photo_organizer.py 與 hub/*.py 到 NAS，並平滑重啟 nas-photo-line-hub（絕不覆蓋 NAS 上既有的 .env 與資料庫）。
@@ -20,14 +20,17 @@ $Target = "${NasUser}@${NasHost}"
 
 Write-Host "🚀 正在部署至 $Target ..." -ForegroundColor Cyan
 
-ssh $Target "mkdir -p '$RemoteAppDir/app' '$RemoteAppDir/data' '$RemoteOrgDir'"
+ssh $Target "mkdir -p '$RemoteAppDir/app/assets' '$RemoteAppDir/data' '$RemoteOrgDir'"
 
 # 1. 同步核心整理腳本
 scp (Join-Path $RepoRoot "photo_organizer.py") "${Target}:${RemoteOrgDir}/photo_organizer.py"
 scp (Join-Path $RepoRoot "organize_photos.sh") "${Target}:${RemoteOrgDir}/organize_photos.sh"
 
-# 2. 同步 Hub 程式碼與啟動腳本（不覆蓋 NAS 上的 .env 與 data/）
+# 2. 同步 Hub 程式碼、Rich Menu 圖檔與啟動腳本（不覆蓋 NAS 上的 .env 與 data/）
 scp (Join-Path $RepoRoot "hub\*.py") "${Target}:${RemoteAppDir}/app/"
+if (Test-Path (Join-Path $RepoRoot "hub\assets\rich_menu_ios.jpg")) {
+    scp (Join-Path $RepoRoot "hub\assets\rich_menu_ios.jpg") "${Target}:${RemoteAppDir}/app/assets/"
+}
 scp (Join-Path $RepoRoot "hub\start_hub.sh") (Join-Path $RepoRoot "hub\start_tailscale.sh") (Join-Path $RepoRoot "hub\start_tunnel.sh") "${Target}:${RemoteAppDir}/"
 
 # 3. 修正換行符號、權限並平滑重啟服務
