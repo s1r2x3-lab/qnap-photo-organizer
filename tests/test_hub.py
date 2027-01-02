@@ -39,6 +39,7 @@ import backup_engine  # noqa: E402
 import db as hub_db  # noqa: E402
 import line_bot  # noqa: E402
 import server  # noqa: E402
+import setup_rich_menu  # noqa: E402
 
 
 def _cleanup_module_env() -> None:
@@ -246,8 +247,57 @@ class TestHub(unittest.TestCase):
                 self.assertTrue(bot.verify_signature(body, good_sig))
                 self.assertFalse(bot.verify_signature(body + b"x", good_sig))
                 self.assertFalse(bot.verify_signature(body, "bad_sig"))
+
+                # Test Apple Photos Flex Carousel, Years Hub, and Storage Dashboard builders
+                mid = db.upsert_media(
+                    {
+                        "rel_path": "01_相片_依年份/2015/2015-01/IMG_20150102.jpg",
+                        "category": "01_相片_依年份/2015/2015-01",
+                        "exif_year": "2015",
+                        "exif_ym": "2015-01",
+                        "camera_model": "iPhone 6",
+                        "media_kind": "photo",
+                        "ext": ".jpg",
+                        "size": 204800,
+                        "width": 1920,
+                        "height": 1080,
+                    }
+                )
+                item = db.get_media(mid)
+                assert item is not None
+                car = bot._build_photo_carousel(
+                    [item],
+                    alt_text="test",
+                    badge_text="✨ 隨機回憶",
+                    badge_color=line_bot.IOS_INDIGO,
+                    more_title="more",
+                    more_sub="sub",
+                    web_query="mode=random",
+                    next_postback="action=carousel_random",
+                )
+                self.assertEqual(car["type"], "flex")
+                self.assertEqual(car["contents"]["type"], "carousel")
+                self.assertEqual(len(car["contents"]["contents"]), 2)  # 1 photo + 1 end card
+                self.assertTrue(car["contents"]["contents"][0]["hero"]["url"].startswith("https://"))
+
+                years_card = bot._build_years_hub()
+                self.assertEqual(years_card["contents"]["type"], "bubble")
+
+                dash_card = bot._build_status_dashboard()
+                self.assertEqual(dash_card["contents"]["type"], "bubble")
             finally:
                 db.close()
+
+    def test_rich_menu_spec_and_asset(self) -> None:
+        spec = setup_rich_menu.build_rich_menu_spec("https://example.ts.net", "tok123")
+        self.assertEqual(spec["size"], {"width": 2500, "height": 1686})
+        self.assertEqual(len(spec["areas"]), 6)
+        self.assertEqual(spec["areas"][0]["action"]["data"], "action=carousel_random")
+        self.assertEqual(spec["areas"][5]["action"]["type"], "uri")
+        self.assertIn("https://example.ts.net/?token=tok123", spec["areas"][5]["action"]["uri"])
+        asset = HUB_DIR / "assets" / "rich_menu_ios.jpg"
+        self.assertTrue(asset.is_file())
+        self.assertLess(asset.stat().st_size, 1024 * 1024)
 
     def test_http_endpoints_login_password_batch_and_purge(self) -> None:
         # Ingest 2 distinct photos into module-level server.backup_engine

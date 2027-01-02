@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 2500px;
+    height: 1686px;
+    overflow: hidden;
+    background: #08090d;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro TC", "Microsoft JhengHei UI", "Noto Sans TC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .canvas {
+    position: relative;
+    width: 2500px;
+    height: 1686px;
+    padding: 46px 48px;
+    background:
+      radial-gradient(920px 640px at 16% 18%, rgba(94, 92, 230, 0.24), transparent 70%),
+      radial-gradient(920px 640px at 50% 15%, rgba(255, 149, 0, 0.19), transparent 70%),
+      radial-gradient(920px 640px at 85% 20%, rgba(10, 132, 255, 0.22), transparent 70%),
+      radial-gradient(920px 640px at 16% 85%, rgba(255, 55, 95, 0.20), transparent 70%),
+      radial-gradient(920px 640px at 50% 85%, rgba(48, 209, 88, 0.18), transparent 70%),
+      radial-gradient(960px 680px at 85% 86%, rgba(10, 132, 255, 0.28), transparent 70%),
+      linear-gradient(180deg, #0c0d14 0%, #07080c 100%);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(2, 1fr);
+    gap: 38px;
+  }
+  .tile {
+    position: relative;
+    border-radius: 56px;
+    padding: 62px 62px 56px;
+    background: linear-gradient(160deg, rgba(36, 39, 54, 0.78) 0%, rgba(20, 22, 31, 0.88) 100%);
+    border: 2.5px solid rgba(255, 255, 255, 0.11);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.16),
+      0 26px 60px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+  .tile::before {
+    content: "";
+    position: absolute;
+    top: -120px;
+    right: -120px;
+    width: 420px;
+    height: 420px;
+    border-radius: 50%;
+    opacity: 0.22;
+    filter: blur(40px);
+    pointer-events: none;
+  }
+  .t-random::before  { background: #7b61ff; }
+  .t-otd::before     { background: #ff9f0a; }
+  .t-years::before   { background: #0a84ff; }
+  .t-fav::before     { background: #ff375f; }
+  .t-backup::before  { background: #30d158; }
+  .t-app {
+    background: linear-gradient(145deg, rgba(16, 62, 138, 0.88) 0%, rgba(16, 32, 66, 0.94) 55%, rgba(14, 21, 38, 0.96) 100%);
+    border-color: rgba(100, 185, 255, 0.36);
+  }
+  .t-app::before { background: #38bdf8; opacity: 0.34; }
+
+  .top-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+  .icon-squircle {
+    width: 196px;
+    height: 196px;
+    border-radius: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow:
+      inset 0 2px 3px rgba(255, 255, 255, 0.38),
+      0 18px 38px rgba(0, 0, 0, 0.42);
+  }
+  .ic-random { background: linear-gradient(145deg, #8b5cf6 0%, #5e5ce6 100%); }
+  .ic-otd    { background: linear-gradient(145deg, #ffb340 0%, #ff5e3a 100%); }
+  .ic-years  { background: linear-gradient(145deg, #38bdf8 0%, #0a84ff 100%); }
+  .ic-fav    { background: linear-gradient(145deg, #ff6482 0%, #ff2d55 100%); }
+  .ic-backup { background: linear-gradient(145deg, #4ade80 0%, #24b354 100%); }
+  .ic-app    { background: linear-gradient(145deg, #ffffff 0%, #e5eefb 100%); }
+
+  .pill {
+    font-size: 32px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    padding: 14px 28px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.82);
+  }
+  .t-app .pill {
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(125, 211, 252, 0.45);
+    color: #e0f2fe;
+  }
+
+  .text-block {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .title {
+    font-size: 76px;
+    font-weight: 700;
+    color: #ffffff;
+    letter-spacing: 1.5px;
+    line-height: 1.15;
+  }
+  .sub {
+    font-size: 42px;
+    font-weight: 500;
+    color: rgba(235, 235, 245, 0.64);
+    letter-spacing: 0.6px;
+    line-height: 1.3;
+  }
+  .t-app .sub {
+    color: rgba(219, 234, 254, 0.82);
+  }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <!-- 1. 隨機回憶 -->
+  <div class="tile t-random">
+    <div class="top-row">
+      <div class="icon-squircle ic-random">
+        <svg width="112" height="112" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" fill="rgba(255,255,255,0.22)"/>
+          <path d="M19 3l.8 2.2L22 6l-2.2.8L19 9l-.8-2.2L16 6l2.2-.8L19 3z" fill="#fff"/>
+          <path d="M5 16l.7 1.8L7.5 18.5l-1.8.7L5 21l-.7-1.8-1.8-.7 1.8-.7L5 16z" fill="#fff"/>
+        </svg>
+      </div>
+      <div class="pill">5張滑動輪播</div>
+    </div>
+    <div class="text-block">
+      <div class="title">隨機回憶</div>
+      <div class="sub">滑動探索珍貴瞬間</div>
+    </div>
+  </div>
+
+  <!-- 2. 那年今日 -->
+  <div class="tile t-otd">
+    <div class="top-row">
+      <div class="icon-squircle ic-otd">
+        <svg width="108" height="108" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4.5" width="18" height="16.5" rx="3.5" fill="rgba(255,255,255,0.16)"/>
+          <line x1="3" y1="9.5" x2="21" y2="9.5"/>
+          <line x1="8" y1="2.5" x2="8" y2="6.2"/>
+          <line x1="16" y1="2.5" x2="16" y2="6.2"/>
+          <circle cx="12" cy="15" r="2.6" fill="#fff"/>
+        </svg>
+      </div>
+      <div class="pill">歷年今月</div>
+    </div>
+    <div class="text-block">
+      <div class="title">那年今日</div>
+      <div class="sub">重溫跨年份同月回憶</div>
+    </div>
+  </div>
+
+  <!-- 3. 時間軸年份 -->
+  <div class="tile t-years">
+    <div class="top-row">
+      <div class="icon-squircle ic-years">
+        <svg width="110" height="110" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7.5" height="7.5" rx="2" fill="rgba(255,255,255,0.22)"/>
+          <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" fill="rgba(255,255,255,0.12)"/>
+          <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" fill="rgba(255,255,255,0.12)"/>
+          <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" fill="rgba(255,255,255,0.22)"/>
+        </svg>
+      </div>
+      <div class="pill">一鍵選年</div>
+    </div>
+    <div class="text-block">
+      <div class="title">時間軸年份</div>
+      <div class="sub">依年份精選快速瀏覽</div>
+    </div>
+  </div>
+
+  <!-- 4. 我的收藏 -->
+  <div class="tile t-fav">
+    <div class="top-row">
+      <div class="icon-squircle ic-fav">
+        <svg width="108" height="108" viewBox="0 0 24 24" fill="#fff">
+          <path d="M12 20.6l-1.35-1.23C5.4 14.66 2 11.58 2 7.8 2 4.72 4.42 2.3 7.5 2.3c1.74 0 3.41.81 4.5 2.09C13.09 3.11 14.76 2.3 16.5 2.3 19.58 2.3 22 4.72 22 7.8c0 3.78-3.4 6.86-8.65 11.58L12 20.6z"/>
+        </svg>
+      </div>
+      <div class="pill">最愛精選</div>
+    </div>
+    <div class="text-block">
+      <div class="title">我的收藏</div>
+      <div class="sub">查看已標記愛心相片</div>
+    </div>
+  </div>
+
+  <!-- 5. 備份與空間 -->
+  <div class="tile t-backup">
+    <div class="top-row">
+      <div class="icon-squircle ic-backup">
+        <svg width="112" height="112" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.8 8.3 4 4 0 0 0 6.5 19z" fill="rgba(255,255,255,0.18)"/>
+          <path d="M12 15.5v-6"/>
+          <path d="M9.2 12l2.8-2.8L14.8 12"/>
+        </svg>
+      </div>
+      <div class="pill">空間・歸檔</div>
+    </div>
+    <div class="text-block">
+      <div class="title">備份與狀態</div>
+      <div class="sub">立即掃描・NAS 儀表板</div>
+    </div>
+  </div>
+
+  <!-- 6. 開啟相簿 App -->
+  <div class="tile t-app">
+    <div class="top-row">
+      <div class="icon-squircle ic-app">
+        <!-- Apple Photos inspired multi-petal flower SVG -->
+        <svg width="128" height="128" viewBox="0 0 100 100">
+          <g opacity="0.92">
+            <rect x="41" y="10" width="18" height="34" rx="9" fill="#ff9f0a"/>
+            <rect x="41" y="56" width="18" height="34" rx="9" fill="#0a84ff"/>
+            <rect x="10" y="41" width="34" height="18" rx="9" fill="#ff375f"/>
+            <rect x="56" y="41" width="34" height="18" rx="9" fill="#30d158"/>
+            <rect x="41" y="10" width="18" height="34" rx="9" fill="#ffd60a" transform="rotate(45 50 50)"/>
+            <rect x="41" y="10" width="18" height="34" rx="9" fill="#32ade6" transform="rotate(135 50 50)"/>
+            <rect x="41" y="10" width="18" height="34" rx="9" fill="#af52de" transform="rotate(225 50 50)"/>
+            <rect x="41" y="10" width="18" height="34" rx="9" fill="#ff453a" transform="rotate(315 50 50)"/>
+          </g>
+        </svg>
+      </div>
+      <div class="pill">一鍵直開 ↗</div>
+    </div>
+    <div class="text-block">
+      <div class="title">開啟相簿 App</div>
+      <div class="sub">全螢幕滑看・影片・搜尋</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

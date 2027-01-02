@@ -19,7 +19,9 @@ qnap-photo-organizer/
 │   ├── server.py               # 輕量 HTTP 伺服器、手機深色介面、滑動切圖、搜尋、批次選取、那年今日與自動同步 API
 │   ├── db.py                   # SQLite WAL 高速相簿索引（11 萬+ 檔毫秒級查詢）
 │   ├── backup_engine.py        # Mobile_Inbox / 手機同步 / LINE 傳圖 SHA-256 自動去重歸檔引擎
-│   ├── line_bot.py             # LINE Messaging API Webhook（Flex 圖卡、收藏/待刪 Postback、推播通知）
+│   ├── line_bot.py             # LINE Messaging API Apple iOS 風格互動（5 張滑動回憶輪播、時間軸年份卡、空間儀表板）
+│   ├── setup_rich_menu.py      # 一鍵部署 iPhone 風格 2500×1686 LINE 底部固定圖文選單（Rich Menu）
+│   ├── assets/                 # iOS Bento 深色玻璃風 Rich Menu 設計稿與高清圖檔
 │   ├── .env.example            # 環境變數範本（實際 .env 僅留存於 NAS，絕不進 Git）
 │   ├── start_hub.sh            # NAS 容器啟動腳本（--restart unless-stopped）
 │   ├── start_tailscale.sh      # NAS Tailscale Userspace 永久免費 HTTPS 短網址腳本
@@ -87,7 +89,10 @@ python3 /share/PhotoOrganizer/photo_organizer.py --undo "<輸出目錄>/_整理�
   1. **iPhone 原生「捷徑」自動化（免裝 App）**：定時／充電時 POST 原檔至 `/api/auto-sync?token=...`（自動從檔頭辨識 HEIC/JPG/MOV/MP4），結束呼叫 `/api/auto-sync/finish` 觸發 LINE 結報推播。
   2. **Qfile Pro 背景收件匣**：自動上傳至 `/share/Multimedia/Mobile_Inbox`，NAS 背景排程每 10 分鐘自動歸檔並推播 LINE 通知。
   3. **LINE 聊天室隨手傳圖／影片**：傳給 LINE Bot 立即下載並去重歸檔。
-- **💬 LINE Messaging API 互動介面（`/line/webhook`）**：支援 `隨機回憶`、`那年今日`、`年份`、`2010`、`2011-05`、`立即備份`、`收藏`、`狀態`、`相簿`，Flex 圖卡內建 `❤️ 收藏` / `🗑️ 移至待刪` / `🎲 下一張` Postback 按鈕。
+- **💬 LINE Messaging API Apple iOS 級互動介面（`/line/webhook` ＋ 2500×1686 Rich Menu）**：
+  - **固定底部 iPhone 控制面板（Rich Menu）**：6 格 iOS 深色玻璃 Bento 卡片（`隨機回憶`、`那年今日`、`時間軸年份`、`我的收藏`、`備份與狀態`、`開啟相簿 App`），免打字一鍵操作。
+  - **5 張橫向滑動回憶輪播（Flex Carousel）**：像 iPhone 相簿一樣左右滑動看圖、一鍵 `❤️ 收藏`／`🗑️ 待刪`（附誤按復原卡）、點擊相片直開原檔，以及直接輸入相機／關鍵字搜尋。
+  - **視覺化時間軸與空間儀表板**：3 欄快速選年按鈕、仿 iPhone 儲存空間進度條、傳圖備份即時預覽通知卡。
 - **🔒 永久免費短網址（Tailscale Funnel）**：`hub/start_tailscale.sh` 採 Userspace 模式（免 `/dev/net/tun`、免改路由器 Port），自動配發 Let's Encrypt HTTPS 憑證。
 
 ---
