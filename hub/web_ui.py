@@ -554,6 +554,7 @@ INDEX_HTML = (
     <div class="sub-tabs" id="subTabs">
       <button class="chip active" data-mode="random">☀️ 看隨機回憶</button>
       <button class="chip" data-mode="onthisday">🌿 那年今日</button>
+      <button class="chip" data-mode="trips">🗺️ 出遊行程</button>
       <button class="chip" data-mode="year">📖 選年份看</button>
       <button class="chip" data-mode="videos">🎬 家庭影片</button>
       <button class="chip" data-mode="favorites">❤️ 我的最愛</button>
@@ -648,7 +649,7 @@ INDEX_HTML = (
 <script>
 const NOW = new Date();
 let state = {
-  mode:'random', year:'', ym:'', category:'', q:'',
+  mode:'random', year:'', ym:'', category:'', trip:'', q:'',
   month: NOW.getMonth() + 1, day: NOW.getDate(), otdShuffle: false,
   offset:0, limit:40, items:[], total:0, stats:null, curIdx:-1,
   selectMode:false, selectedIds: new Set(),
@@ -711,6 +712,7 @@ async function init(){
   if(qs.get('mode')) state.mode = qs.get('mode');
   if(qs.get('year')) state.year = qs.get('year');
   if(qs.get('ym')) state.ym = qs.get('ym');
+  if(qs.get('trip')) state.trip = qs.get('trip');
   if(qs.get('q')){
     state.q = qs.get('q');
     document.getElementById('searchInput').value = state.q;
@@ -779,7 +781,7 @@ document.getElementById('clearSearchBtn').onclick = ()=>{
 
 async function selectTab(mode, resetFilter){
   state.mode = mode; state.offset = 0;
-  if(resetFilter){ state.year=''; state.ym=''; state.category=''; state.otdShuffle=false; }
+  if(resetFilter){ state.year=''; state.ym=''; state.category=''; state.trip=''; state.otdShuffle=false; }
   document.querySelectorAll('.chip').forEach(b=>b.classList.toggle('active', b.dataset.mode===mode));
   document.querySelectorAll('.dock-btn').forEach(b=>b.classList.toggle('active', b.dataset.mode===mode));
   const isBackup = mode === 'backup';
@@ -814,6 +816,15 @@ async function renderControls(){
       <select class="gh-select" id="selOtdMonth">${mOpts}</select>
       <button class="pill-btn ${state.otdShuffle?'pill-forest':''}" id="btnOtdShuffle">🌿 隨機抽看</button>
     `;
+  } else if(state.mode === 'trips'){
+    const trips = state.stats ? (state.stats.trips || []) : [];
+    if(!state.trip && trips.length) state.trip = trips[0].trip_name;
+    if(trips.length){
+      let tOpts = `<option value="">全部出遊行程 (${trips.length})</option>` + trips.map(t=>`<option value="${escHtml(t.trip_name)}" ${t.trip_name===state.trip?'selected':''}>🗺️ ${escHtml(t.trip_name)} (${t.count.toLocaleString()} 張)</option>`).join('');
+      leftHtml = `<select class="gh-select" id="selTrip">${tOpts}</select><button class="pill-btn pill-forest" onclick="startSlideshowFrom(0)">▶ 行程幻燈片</button>`;
+    } else {
+      leftHtml = `<span style="font-size:13px;color:var(--ink-2);">💡 在 LINE 家庭群組輸入「行程 地點名稱」傳照片，就會自動建立出遊相簿喔！</span>`;
+    }
   } else if(state.mode === 'year'){
     const years = state.stats ? state.stats.years : [];
     if(!state.year && years.length) state.year = years[0].year;
@@ -846,6 +857,9 @@ async function renderControls(){
   if(state.mode === 'onthisday'){
     document.getElementById('selOtdMonth').onchange = e=>{ state.month=Number(e.target.value); state.offset=0; loadItems(); };
     document.getElementById('btnOtdShuffle').onclick = ()=>{ state.otdShuffle = !state.otdShuffle; state.offset=0; renderControls(); loadItems(); };
+  } else if(state.mode === 'trips'){
+    const stEl = document.getElementById('selTrip');
+    if(stEl) stEl.onchange = e=>{ state.trip=e.target.value; state.offset=0; loadItems(); };
   } else if(state.mode === 'year'){
     document.getElementById('selYear').onchange = async e=>{ state.year=e.target.value; state.ym=''; state.offset=0; await loadMonths(); await loadItems(); };
     document.getElementById('selMonth').onchange = async e=>{ state.ym=e.target.value; state.offset=0; await loadItems(); };
@@ -988,7 +1002,7 @@ async function purgeAllTrash(){
 
 async function loadItems(){
   const p = new URLSearchParams({
-    mode: state.mode, year: state.year, ym: state.ym, category: state.category,
+    mode: state.mode, year: state.year, ym: state.ym, category: state.category, trip: state.trip,
     q: state.q, month: state.month, day: state.day, shuffle: state.otdShuffle ? '1' : '0',
     limit: state.limit, offset: state.offset
   });
@@ -1062,7 +1076,7 @@ function openLb(idx){
   const lb = document.getElementById('lightbox');
   lb.classList.add('open');
   lb.classList.remove('chrome-hidden');
-  document.getElementById('lbDate').textContent = fmtHumanYm(it.exif_ym, it.exif_year);
+  document.getElementById('lbDate').textContent = it.trip_name ? `🗺️ ${it.trip_name}` : fmtHumanYm(it.exif_ym, it.exif_year);
   document.getElementById('lbSub').textContent = `${it.camera_model || '家庭珍藏相片'} · ${fmtSize(it.size)}`;
   document.getElementById('lbCounter').textContent = `${idx + 1} / ${state.items.length}`;
 
@@ -1082,6 +1096,7 @@ function openLb(idx){
       <button class="icon-btn" style="width:30px;height:30px;" onclick="toggleInfoSheet(false)">✕</button>
     </div>
     <div class="info-row"><span class="info-k">拍攝時間</span><span class="info-v">${escHtml(fmtHumanYm(it.exif_ym, it.exif_year))}</span></div>
+    ${it.trip_name ? `<div class="info-row"><span class="info-k">出遊行程</span><span class="info-v">${escHtml(it.trip_name)}</span></div>` : ''}
     <div class="info-row"><span class="info-k">拍攝相機</span><span class="info-v">${escHtml(it.camera_model || '未記錄')}</span></div>
     <div class="info-row"><span class="info-k">相片尺寸</span><span class="info-v">${it.width||'?'} × ${it.height||'?'}</span></div>
     <div class="info-row"><span class="info-k">檔案大小</span><span class="info-v">${fmtSize(it.size)}</span></div>
@@ -1287,6 +1302,20 @@ async function renderBackupPanel(){
     </div>`;
   }).join('') || '<div style="color:var(--ink-2);font-size:14px;padding:6px 0;">尚無其他家人申請（家人加入 LINE 官方帳號後會自動顯示在這裡）</div>';
 
+  const grpRows = (famData.groups || []).map(g=>{
+    const activeTrip = g.active_trip_name ? `🗺️ 目前行程：${g.active_trip_date} ${g.active_trip_name}` : '尚未設定今日行程';
+    const gBtn = g.status === 'approved'
+      ? `<button class="pill-btn pill-clay" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyGroup('${escHtml(g.group_id)}','revoked')">暫停收圖</button>`
+      : `<button class="pill-btn pill-forest" style="padding:6px 11px;font-size:12px;" onclick="updateFamilyGroup('${escHtml(g.group_id)}','approved')">✅ 開通群組</button>`;
+    return `<div class="kv" style="flex-wrap:wrap;">
+      <div>
+        <div style="font-weight:700;font-size:15px;">💬 ${escHtml(g.group_name || '家庭群組')}</div>
+        <div style="font-size:12px;color:var(--ink-2);">${stMap[g.status]||g.status} · ${escHtml(activeTrip)}</div>
+      </div>
+      <div>${gBtn}</div>
+    </div>`;
+  }).join('') || '<div style="color:var(--ink-2);font-size:13.5px;padding:6px 0;">尚無已加入的 LINE 群組（將官方帳號邀請進家庭群組即可自動建立出遊行程相簿）</div>';
+
   const runsHtml = (d.recent_runs || []).map(r=>
     `<div class="kv"><span>${escHtml(r.run_at)} · ${escHtml(r.source)}</span><span style="color:var(--ink-2);font-weight:600;">+${r.archived_photos}照 / +${r.archived_videos}影 / 略過${r.duplicates}</span></div>`
   ).join('') || '<div style="color:var(--ink-2);font-size:14px;">尚無自動備份紀錄</div>';
@@ -1324,6 +1353,14 @@ async function renderBackupPanel(){
         家人加入 LINE 官方帳號後會自動通知你審核；停用權限後會立刻中斷對方的 LINE 與網頁存取。
       </p>
       ${famRows}
+    </div>
+
+    <div class="sec-title">🗺️ LINE 家庭群組與出遊行程</div>
+    <div class="gh-card">
+      <p style="font-size:13px;color:var(--ink-2);margin:0 0 10px;line-height:1.55;">
+        在已開通的家庭群組裡輸入「<b>行程 地點名稱</b>」（例：<code>行程 淡水老街一日遊</code>），當天大家傳的照片就會自動歸納成專屬出遊資料夾（事後補命名也會自動整理稍早傳的照片）。
+      </p>
+      ${grpRows}
     </div>
 
     <div class="sec-title">🔒 帳號與密碼安全</div>
@@ -1390,6 +1427,13 @@ async function renderBackupPanel(){
   `;
 }
 
+async function updateFamilyGroup(groupId, status){
+  const r = await api('/api/line/groups/update', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({group_id: groupId, status})
+  });
+  toast(r.ok ? '✅ 已更新群組狀態' : '⚠️ '+(r.error||'更新失敗'));
+  await renderBackupPanel();
+}
 async function updateFamilyUser(userId, status, role){
   const r = await api('/api/line/users/update', {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({user_id: userId, status, role})

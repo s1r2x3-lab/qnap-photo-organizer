@@ -401,6 +401,65 @@ class TestHub(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_line_group_trip_archiving_and_retroactive_rename(self) -> None:
+        # 1) Parse natural Chinese trip naming commands
+        t1 = line_bot.parse_trip_command("行程 淡水老街一日遊")
+        self.assertIsNotNone(t1)
+        assert t1 is not None
+        self.assertEqual(t1[1], "淡水老街一日遊")
+
+        t2 = line_bot.parse_trip_command("行程 2027-01-02 九份老街")
+        self.assertEqual(t2, ("2027-01-02", "九份老街"))
+
+        t3 = line_bot.parse_trip_command("#陽明山賞花")
+        self.assertIsNotNone(t3)
+        assert t3 is not None
+        self.assertEqual(t3[1], "陽明山賞花")
+
+        self.assertIsNone(line_bot.parse_trip_command("今天晚餐吃什麼？"))
+
+        # 2) Ingest photo in group BEFORE naming trip, then retroactively name trip!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "organized"
+            inbox = Path(td) / "inbox"
+            root.mkdir()
+            inbox.mkdir()
+            db = hub_db.HubDB(Path(td) / "hub.db", root)
+            try:
+                eng = backup_engine.BackupEngine(db=db, photo_root=root, inbox_dir=inbox)
+                gid = "C_family_group_01"
+                db.upsert_line_group(gid, group_name="賴家出遊群", default_status="approved", approved_by="admin")
+
+                f1 = inbox / "trip_photo_1.jpg"
+                f1.write_bytes(_make_minimal_valid_jpeg(b"TRIP_1"))
+                r1 = eng.ingest_file(f1, source_label="line_group", trip_name="賴家出遊群", trip_date="2027-01-02", source_group_id=gid)
+                self.assertEqual(r1["status"], "archived")
+                self.assertIn("2027-01-02_賴家出遊群", r1["rel_path"])
+
+                # Retroactively name today's trip -> photo 1 moves to 2027-01-02_阿里山看日出!
+                mv = eng.move_group_day_to_trip(gid, "2027-01-02", "阿里山看日出")
+                self.assertEqual(mv["moved"], 1)
+                self.assertEqual(mv["trip_label"], "2027-01-02 阿里山看日出")
+
+                # Second photo arrives after trip is named
+                f2 = inbox / "trip_photo_2.jpg"
+                f2.write_bytes(_make_minimal_valid_jpeg(b"TRIP_2"))
+                r2 = eng.ingest_file(f2, source_label="line_group", trip_name="阿里山看日出", trip_date="2027-01-02", source_group_id=gid)
+                self.assertIn("2027-01-02_阿里山看日出", r2["rel_path"])
+
+                # Verify both photos live under the named trip album in DB and on disk
+                items, total = db.query_media(mode="trips", trip="2027-01-02 阿里山看日出")
+                self.assertEqual(total, 2)
+                for it in items:
+                    self.assertTrue((root / it["rel_path"]).is_file())
+                    self.assertIn("2027-01-02_阿里山看日出", it["rel_path"])
+                trips = db.list_trips()
+                self.assertEqual(len(trips), 1)
+                self.assertEqual(trips[0]["trip_name"], "2027-01-02 阿里山看日出")
+                self.assertEqual(trips[0]["count"], 2)
+            finally:
+                db.close()
+
     def test_http_endpoints_login_password_batch_and_purge(self) -> None:
         # Ingest 2 distinct photos into module-level server.backup_engine
         f_a = server.INBOX_DIR / "IMG_20240102_100000.jpg"
