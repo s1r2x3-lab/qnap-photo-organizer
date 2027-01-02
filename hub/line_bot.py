@@ -167,7 +167,7 @@ class LineBot:
         self.magic_link_fn = magic_link_fn
         self._group_batch_lock = threading.Lock()
         self._group_prompt_timers: dict[str, threading.Timer] = {}
-        self.group_prompt_delay_seconds = 4.0
+        self.group_prompt_delay_seconds = 3.0
 
         if self.admin_user_ids:
             self.db.ensure_line_admins(self.admin_user_ids)
@@ -460,16 +460,17 @@ class LineBot:
             ],
         )
 
-    def _schedule_group_album_prompt(self, group_id: str) -> None:
-        """群組連續傳多張照片時，於最後一張後 4 秒推送 1 張『選擇現有目錄或新建相簿』詢問卡。"""
+    def _schedule_group_album_prompt(self, scope_id: str, push_target: str | None = None) -> None:
+        """群組或個人聊天連續傳多張照片時，於最後一張後 3 秒推送 1 張『選擇現有目錄或新建相簿』詢問卡。"""
+        target = push_target or (scope_id[5:] if scope_id.startswith("user:") else scope_id)
         with self._group_batch_lock:
-            old_timer = self._group_prompt_timers.pop(group_id, None)
+            old_timer = self._group_prompt_timers.pop(scope_id, None)
             if old_timer is not None:
                 old_timer.cancel()
             if self.group_prompt_delay_seconds > 0:
-                t = threading.Timer(self.group_prompt_delay_seconds, self._push_group_album_picker, args=(group_id,))
+                t = threading.Timer(self.group_prompt_delay_seconds, self._push_group_album_picker, args=(scope_id, target))
                 t.daemon = True
-                self._group_prompt_timers[group_id] = t
+                self._group_prompt_timers[scope_id] = t
                 t.start()
 
     def _build_group_album_picker_card(self, group_id: str) -> dict[str, Any] | None:
@@ -563,12 +564,13 @@ class LineBot:
             size="mega",
         )
 
-    def _push_group_album_picker(self, group_id: str) -> None:
+    def _push_group_album_picker(self, scope_id: str, push_target: str | None = None) -> None:
         with self._group_batch_lock:
-            self._group_prompt_timers.pop(group_id, None)
-        card = self._build_group_album_picker_card(group_id)
+            self._group_prompt_timers.pop(scope_id, None)
+        card = self._build_group_album_picker_card(scope_id)
         if card:
-            self.push(group_id, [card])
+            target = push_target or (scope_id[5:] if scope_id.startswith("user:") else scope_id)
+            self.push(target, [card])
 
     def _commit_group_pending_to_nas(
         self,
@@ -676,7 +678,7 @@ class LineBot:
             size="mega",
         )
 
-    def _handle_group_postback(self, group_id: str, reply_token: str, data: str) -> None:
+    def _handle_group_postback(self, group_id: str, reply_token: str, data: str, *, is_admin: bool = False, attach_qr: bool = False) -> None:
         qs = urllib.parse.parse_qs(data)
         action = (qs.get("action") or [""])[0]
 
@@ -688,22 +690,22 @@ class LineBot:
             card = self._build_toast_card(
                 accent=GH_TERRACOTTA,
                 badge="✏️ 新建出遊相簿目錄",
-                title="請直接在群組輸入相簿名稱！",
+                title="請直接輸入新的相簿名稱！",
                 subtitle=f"例如直接打：淡水老街一日遊\n（系統會自動加上日期「{today}_淡水老街一日遊」，{cnt_note}）",
                 buttons=[
                     {"type": "button", "style": "secondary", "color": GH_SURFACE, "height": "sm", "action": {"type": "postback", "label": "取消新建，回上一步選擇", "data": f"action=grp_cancel_new&gid={group_id}"}}
                 ],
             )
-            self.reply(reply_token, [card], attach_qr=False)
+            self.reply(reply_token, [card], is_admin=is_admin, attach_qr=attach_qr)
             return
 
         if action == "grp_cancel_new":
             self.db.set_group_awaiting_album(group_id, 0)
             picker = self._build_group_album_picker_card(group_id)
             if picker:
-                self.reply(reply_token, [picker], attach_qr=False)
+                self.reply(reply_token, [picker], is_admin=is_admin, attach_qr=attach_qr)
             else:
-                self.reply(reply_token, [self._build_toast_card(accent=GH_TEAL, badge="🌿 已取消", title="已取消新建相簿命名", subtitle="之後有需要隨時再輸入「行程 名稱」即可。", size="kilo")], attach_qr=False)
+                self.reply(reply_token, [self._build_toast_card(accent=GH_TEAL, badge="🌿 已取消", title="已取消新建相簿命名", subtitle="之後有需要隨時再輸入「行程 名稱」即可。", size="kilo")], is_admin=is_admin, attach_qr=attach_qr)
             return
 
         if action == "grp_discard":
@@ -711,7 +713,8 @@ class LineBot:
             self.reply(
                 reply_token,
                 [self._build_toast_card(accent=GH_INK_SUB, badge="🗑️ 已清空暫存", title=f"已取消存檔（共移除 {n} 個暫存檔）", subtitle="這批照片未存入家裡 NAS，不佔空間喔！", size="kilo")],
-                attach_qr=False,
+                is_admin=is_admin,
+                attach_qr=attach_qr,
             )
             return
 
@@ -722,7 +725,8 @@ class LineBot:
                 self.reply(
                     reply_token,
                     [self._build_toast_card(accent=GH_HONEY, badge="🌿 提醒", title="這批照片已經存好囉！", subtitle="目前沒有尚未歸檔的暫存照片。", size="kilo")],
-                    attach_qr=False,
+                    is_admin=is_admin,
+                    attach_qr=attach_qr,
                 )
                 return
             raw_choices = self.db.get_kv(f"grp_choices:{group_id}")
@@ -734,14 +738,14 @@ class LineBot:
             if idx < 0 or idx >= len(choices):
                 picker = self._build_group_album_picker_card(group_id)
                 if picker:
-                    self.reply(reply_token, [picker], attach_qr=False)
+                    self.reply(reply_token, [picker], is_admin=is_admin, attach_qr=attach_qr)
                 return
             ch = choices[idx]
             if ch["kind"] == "trip":
                 res = self._commit_group_pending_to_nas(group_id, trip_name=ch["trip_name"], trip_date=ch["trip_date"])
             else:
                 res = self._commit_group_pending_to_nas(group_id, trip_name="", trip_date=ch["trip_date"])
-            self.reply(reply_token, [self._build_group_saved_card(res)], attach_qr=False)
+            self.reply(reply_token, [self._build_group_saved_card(res)], is_admin=is_admin, attach_qr=attach_qr)
             return
 
     def _handle_group_event(self, ev: dict[str, Any], group_id: str, user_id: str, reply_token: str) -> None:
@@ -1767,57 +1771,19 @@ class LineBot:
         mtype = msg.get("type")
 
         if mtype in ("image", "video"):
+            # 1 對 1 聊天室與群組一致：先安全暫存，3 秒後跳出「選擇現有目錄或新建相簿目錄」詢問卡！
             default_ext = ".jpg" if mtype == "image" else ".mp4"
-            today = datetime.now().strftime("%Y-%m-%d")
-            personal_trip = self.db.get_line_group(f"user:{user_id}")
-            use_trip = (
-                str(personal_trip["active_trip_name"])
-                if (personal_trip and personal_trip.get("active_trip_date") == today and personal_trip.get("active_trip_name"))
-                else ""
-            )
+            scope = f"user:{user_id}"
+            safe_scope = re.sub(r"[^A-Za-z0-9_-]", "_", scope)[:40]
+            self.db.upsert_line_group(scope, group_name="個人相簿", default_status="approved", approved_by=user_id)
             try:
-                downloaded = self._download_line_media(msg["id"], default_ext)
-                res = self.backup.ingest_file(
-                    downloaded,
-                    source_label="line",
-                    trip_name=use_trip,
-                    trip_date=today if use_trip else "",
-                    source_group_id=f"user:{user_id}" if use_trip else "",
-                )
-                if res["status"] == "archived":
-                    mid = int(res["id"])
-                    is_photo = res.get("media_kind") == "photo"
-                    trip_line = f"\n🗺️ 出遊行程：{res['trip_name']}" if res.get("trip_name") else ""
-                    card = self._build_toast_card(
-                        accent=GH_FOREST,
-                        badge="☁️ 已安心存進家裡 NAS",
-                        title="新回憶已經自動歸檔完成！",
-                        subtitle=f"📁 存放位置：{res['category']}{trip_line}\n💾 檔案大小：{fmt_size(res['size'])}（確認為全新檔案）",
-                        hero_media_id=mid if is_photo else None,
-                        role=role,
-                        uid=user_id,
-                        buttons=[
-                            {
-                                "type": "button",
-                                "style": "primary",
-                                "color": GH_TEAL,
-                                "height": "md",
-                                "action": {"type": "uri", "label": "🔍 在相簿裡打開看", "uri": self._web_url(f"open={mid}", role=role, uid=user_id)},
-                            }
-                        ],
-                    )
-                elif res["status"] == "duplicate":
-                    card = self._build_toast_card(
-                        accent=GH_HONEY,
-                        badge="🌿 已經存過這張囉",
-                        title="這張照片原本就在相簿裡了",
-                        subtitle="系統自動幫你略過重複存檔，不浪費家裡硬碟空間！",
-                    )
-                else:
-                    card = self._build_toast_card(accent=GH_CLAY, badge="⚠️ 無法存檔", title="這個檔案沒辦法歸檔", subtitle=str(res.get("reason", "格式不支援")))
+                staged = self._download_line_media(msg["id"], default_ext, subdir=f"group_pending/{safe_scope}")
+                mk = "video" if mtype == "video" else "photo"
+                self.db.add_pending_group_media(scope, str(staged), mk, staged.stat().st_size)
+                self._schedule_group_album_prompt(scope, push_target=user_id)
             except Exception as exc:
-                card = self._build_toast_card(accent=GH_CLAY, badge="⚠️ 備份失敗", title="下載檔案時遇到問題", subtitle=str(exc))
-            self.reply(reply_token, [card], is_admin=is_admin)
+                card = self._build_toast_card(accent=GH_CLAY, badge="⚠️ 暫存失敗", title="下載照片時遇到問題", subtitle=str(exc))
+                self.reply(reply_token, [card], is_admin=is_admin)
             return
 
         if mtype != "text":
@@ -1826,26 +1792,69 @@ class LineBot:
 
         text = (msg.get("text") or "").strip()
         low = text.lower()
+        personal_scope = f"user:{user_id}"
+        personal_grp = self.db.get_line_group(personal_scope)
 
-        # 個人聊天室也支援設定今日出遊行程命名（並同步搬移當日稍早傳的照片）
+        # 個人聊天室也支援設定今日出遊行程命名（並立刻將待存暫存照片歸入）
         parsed_trip = parse_trip_command(text)
         if parsed_trip is not None:
             t_date, t_name = parsed_trip
-            scope = f"user:{user_id}"
-            self.db.upsert_line_group(scope, group_name="個人出遊", default_status="approved", approved_by=user_id)
-            self.db.set_group_active_trip(scope, t_date, t_name)
-            moved_res = self.backup.move_group_day_to_trip(scope, t_date, t_name)
-            trip_label = f"{t_date} {t_name}"
-            moved_cnt = int(moved_res.get("moved") or 0)
-            extra = f"\n✨ 已將稍早傳的 {moved_cnt} 個檔案一併歸入行程資料夾！" if moved_cnt > 0 else "\n今天傳來的照片與影片都會自動收進這個出遊行程相簿！"
-            card = self._build_toast_card(
-                accent=GH_FOREST,
-                badge="🗺️ 已設定今日出遊行程",
-                title=trip_label,
-                subtitle=f"📁 資料夾：{t_date}_{t_name}{extra}",
-                buttons=[{"type": "button", "style": "primary", "color": GH_TEAL, "height": "md", "action": {"type": "uri", "label": "📖 查看出遊行程相簿", "uri": self._web_url(f"mode=trips&trip={urllib.parse.quote(trip_label)}", role=role, uid=user_id)}}],
-            )
-            self.reply(reply_token, [card], is_admin=is_admin)
+            self.db.upsert_line_group(personal_scope, group_name="個人相簿", default_status="approved", approved_by=user_id)
+            pending = self.db.get_pending_group_media(personal_scope)
+            if pending:
+                res = self._commit_group_pending_to_nas(personal_scope, trip_name=t_name, trip_date=t_date)
+                moved_res = self.backup.move_group_day_to_trip(personal_scope, t_date, t_name)
+                self.reply(reply_token, [self._build_group_saved_card(res, moved_extra=int(moved_res.get("moved") or 0))], is_admin=is_admin)
+            else:
+                self.db.set_group_active_trip(personal_scope, t_date, t_name)
+                self.db.set_group_awaiting_album(personal_scope, 0)
+                moved_res = self.backup.move_group_day_to_trip(personal_scope, t_date, t_name)
+                trip_label = f"{t_date} {t_name}"
+                moved_cnt = int(moved_res.get("moved") or 0)
+                extra = f"\n✨ 已將稍早傳的 {moved_cnt} 個檔案一併歸入行程資料夾！" if moved_cnt > 0 else "\n接下來傳照片時，這個目錄就會出現在最前面讓你一鍵存入！"
+                card = self._build_toast_card(
+                    accent=GH_FOREST,
+                    badge="🗺️ 已建立出遊相簿目錄",
+                    title=trip_label,
+                    subtitle=f"📁 資料夾：{t_date}_{t_name}{extra}",
+                    buttons=[{"type": "button", "style": "primary", "color": GH_TEAL, "height": "md", "action": {"type": "uri", "label": "📖 查看出遊行程相簿", "uri": self._web_url(f"mode=trips&trip={urllib.parse.quote(trip_label)}", role=role, uid=user_id)}}],
+                )
+                self.reply(reply_token, [card], is_admin=is_admin)
+            return
+
+        # 若剛在 1 對 1 點了「➕ 新建出遊相簿目錄」，直接把輸入的文字當作新相簿名稱並存入暫存照片！
+        if personal_grp and int(personal_grp.get("awaiting_album_until") or 0) > int(time.time()):
+            if text in ("取消", "算了", "不要"):
+                self.db.set_group_awaiting_album(personal_scope, 0)
+                self.reply(reply_token, [self._build_toast_card(accent=GH_TEAL, badge="🌿 已取消", title="已取消新建相簿", subtitle="需要時打「待存」可重新選擇目錄。", size="kilo")], is_admin=is_admin)
+                return
+            if "\n" not in text and 1 <= len(text) <= 40:
+                today = datetime.now().strftime("%Y-%m-%d")
+                m_date = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(.+)$", text)
+                if m_date:
+                    yr, mo, dy, name_part = m_date.groups()
+                    t_date = f"{yr}-{int(mo):02d}-{int(dy):02d}"
+                    t_name = sanitize_trip_folder_name(name_part)
+                else:
+                    t_date = today
+                    t_name = sanitize_trip_folder_name(text)
+                if t_name:
+                    pending = self.db.get_pending_group_media(personal_scope)
+                    if pending:
+                        res = self._commit_group_pending_to_nas(personal_scope, trip_name=t_name, trip_date=t_date)
+                        self.reply(reply_token, [self._build_group_saved_card(res)], is_admin=is_admin)
+                    else:
+                        self.db.set_group_active_trip(personal_scope, t_date, t_name)
+                        self.db.set_group_awaiting_album(personal_scope, 0)
+                        self.reply(reply_token, [self._build_toast_card(accent=GH_FOREST, badge="🗺️ 已建立新相簿目錄", title=f"{t_date} {t_name}", subtitle="接下來傳照片時可直接一鍵存入這個相簿！")], is_admin=is_admin)
+                    return
+
+        if any(k in low for k in ("待存", "還沒存", "選目錄", "選相簿")):
+            picker = self._build_group_album_picker_card(personal_scope)
+            if picker:
+                self.reply(reply_token, [picker], is_admin=is_admin)
+            else:
+                self.reply(reply_token, [self._build_toast_card(accent=GH_TEAL, badge="🌿 目前沒有待存照片", title="所有照片都已存進相簿囉", subtitle="傳照片給我後，就會立刻跳出「現有目錄／新建目錄」讓你挑選！", size="kilo")], is_admin=is_admin)
             return
 
         if is_admin and any(k in low for k in ("家人", "成員", "授權", "權限", "審核")):
@@ -1901,6 +1910,12 @@ class LineBot:
         mid_str = (qs.get("id") or ["0"])[0]
         mid = int(mid_str) if mid_str.isdigit() else 0
         is_admin = role == "admin"
+
+        # --- 暫存相片選目錄／新建目錄 Postback（1 對 1 聊天室共用） ---
+        if action in ("grp_new", "grp_cancel_new", "grp_discard", "grp_pick"):
+            scope_gid = (qs.get("gid") or [f"user:{uid}"])[0]
+            self._handle_group_postback(scope_gid, reply_token, data, is_admin=is_admin, attach_qr=True)
+            return
 
         # --- 管理員專屬授權操作 ---
         if action.startswith("admin_"):

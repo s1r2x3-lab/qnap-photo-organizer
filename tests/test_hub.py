@@ -547,6 +547,19 @@ class TestHub(unittest.TestCase):
                 bot._handle_event({"type": "postback", "replyToken": "r7", "source": {"type": "group", "groupId": gid, "userId": "U_admin"}, "postback": {"data": f"action=grp_discard&gid={gid}"}})
                 self.assertEqual(len(db.get_pending_group_media(gid)), 0)
                 self.assertEqual(db.count_media(), 2)
+
+                # 7) 1-on-1 chat photo also stages FIRST, prompts picker, and saves on New Album!
+                pscope = "user:U_admin"
+                bot._handle_event({"type": "message", "replyToken": "r8", "source": {"type": "user", "userId": "U_admin"}, "message": {"type": "image", "id": "m4"}})
+                self.assertEqual(db.count_media(), 2)  # NOT yet saved before user chooses!
+                self.assertEqual(len(db.get_pending_group_media(pscope)), 1)
+                bot._push_group_album_picker(pscope, push_target="U_admin")
+                self.assertEqual(pushes[-1][0], "U_admin")
+                self.assertIn("新建出遊相簿目錄", json.dumps(pushes[-1][1], ensure_ascii=False))
+                bot._handle_event({"type": "postback", "replyToken": "r9", "source": {"type": "user", "userId": "U_admin"}, "postback": {"data": f"action=grp_new&gid={pscope}"}})
+                bot._handle_event({"type": "message", "replyToken": "r10", "source": {"type": "user", "userId": "U_admin"}, "message": {"type": "text", "text": "柴犬散步日記"}})
+                self.assertEqual(db.count_media(), 3)
+                self.assertTrue(any("柴犬散步日記" in t["trip_name"] for t in db.list_trips()))
             finally:
                 db.close()
 
