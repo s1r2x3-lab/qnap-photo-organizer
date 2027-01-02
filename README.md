@@ -16,7 +16,8 @@ qnap-photo-organizer/
 ├── organize_photos.sh          # QNAP 一鍵互動式掃描預覽與整理精靈
 ├── hub/                        # 手機相簿 Review + 自動備份 + LINE Bot 服務（Port 8095）
 │   ├── auth.py                 # 帳密分離、PBKDF2-SHA256 密碼雜湊、簽章 Session Cookie 與防暴力破解
-│   ├── server.py               # 輕量 HTTP 伺服器、手機深色介面、滑動切圖、搜尋、批次選取、那年今日與自動同步 API
+│   ├── web_ui.py               # Apple Photos / iOS 18 深色玻璃風格網頁相簿 PWA（雙擊縮放、幻燈片、動態浮動 Dock）
+│   ├── server.py               # 輕量 HTTP 伺服器、EXIF 縮圖、Range 影片串流、角色權限 API 與自動同步端點
 │   ├── db.py                   # SQLite WAL 高速相簿索引（11 萬+ 檔毫秒級查詢）
 │   ├── backup_engine.py        # Mobile_Inbox / 手機同步 / LINE 傳圖 SHA-256 自動去重歸檔引擎
 │   ├── line_bot.py             # LINE Messaging API Apple iOS 風格互動（5 張滑動回憶輪播、時間軸年份卡、空間儀表板）
