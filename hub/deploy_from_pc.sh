@@ -14,8 +14,8 @@ ssh "$TARGET" "mkdir -p '$REMOTE_APP_DIR/app/assets' '$REMOTE_APP_DIR/data' '$RE
 
 scp "$REPO_ROOT/photo_organizer.py" "$REPO_ROOT/organize_photos.sh" "${TARGET}:${REMOTE_ORG_DIR}/"
 scp "$REPO_ROOT/hub/"*.py "${TARGET}:${REMOTE_APP_DIR}/app/"
-if [ -f "$REPO_ROOT/hub/assets/rich_menu_ios.jpg" ]; then
-    scp "$REPO_ROOT/hub/assets/rich_menu_ios.jpg" "${TARGET}:${REMOTE_APP_DIR}/app/assets/"
+if [ -f "$REPO_ROOT/hub/assets/rich_menu_ghibli.jpg" ]; then
+    scp "$REPO_ROOT/hub/assets/"*.jpg "${TARGET}:${REMOTE_APP_DIR}/app/assets/"
 fi
 scp "$REPO_ROOT/hub/start_hub.sh" "$REPO_ROOT/hub/start_tailscale.sh" "$REPO_ROOT/hub/start_tunnel.sh" "${TARGET}:${REMOTE_APP_DIR}/"
 

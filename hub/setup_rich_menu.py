@@ -26,18 +26,18 @@ def load_dotenv(env_path: Path) -> dict[str, str]:
 
 
 def build_rich_menu_spec(public_base_url: str = "", access_token: str = "") -> dict[str, Any]:
-    """回傳與 hub/assets/rich_menu_ios.jpg (2500x1686) 像素完全對齊的 6 格安全 Rich Menu 設定（絕不暴露 API Token）。"""
-    _ = (public_base_url, access_token)  # 保留參數簽章向下相容
+    """回傳與 hub/assets/rich_menu_ghibli.jpg (2500x1686) 像素完全對齊的 6 格吉卜力溫暖風 Rich Menu（絕不暴露 API Token）。"""
+    _ = (public_base_url, access_token)
     return {
         "size": {"width": 2500, "height": 1686},
         "selected": True,
-        "name": "qnap-nas-ios-bento-v2",
-        "chatBarText": "📸 NAS 相簿控制台",
+        "name": "qnap-nas-ghibli-v3",
+        "chatBarText": "🌿 家庭相簿小幫手",
         "areas": [
             # Row 1
             {
                 "bounds": {"x": 0, "y": 0, "width": 833, "height": 843},
-                "action": {"type": "postback", "label": "隨機回憶", "data": "action=carousel_random"},
+                "action": {"type": "postback", "label": "看隨機回憶", "data": "action=carousel_random"},
             },
             {
                 "bounds": {"x": 833, "y": 0, "width": 834, "height": 843},
@@ -45,20 +45,20 @@ def build_rich_menu_spec(public_base_url: str = "", access_token: str = "") -> d
             },
             {
                 "bounds": {"x": 1667, "y": 0, "width": 833, "height": 843},
-                "action": {"type": "postback", "label": "時間軸年份", "data": "action=years"},
+                "action": {"type": "postback", "label": "選年份看", "data": "action=years"},
             },
             # Row 2
             {
                 "bounds": {"x": 0, "y": 843, "width": 833, "height": 843},
-                "action": {"type": "postback", "label": "我的收藏", "data": "action=favorites"},
+                "action": {"type": "postback", "label": "我的最愛", "data": "action=favorites"},
             },
             {
                 "bounds": {"x": 833, "y": 843, "width": 834, "height": 843},
-                "action": {"type": "postback", "label": "備份與狀態", "data": "action=backup_panel"},
+                "action": {"type": "postback", "label": "備份與空間", "data": "action=backup_panel"},
             },
             {
                 "bounds": {"x": 1667, "y": 843, "width": 833, "height": 843},
-                "action": {"type": "postback", "label": "開啟相簿 App", "data": "action=open_album"},
+                "action": {"type": "postback", "label": "開大圖相簿", "data": "action=open_album"},
             },
         ],
     }
@@ -114,7 +114,8 @@ def deploy_rich_menu(token: str, public_base_url: str, access_token: str, image_
     existing = _api("https://api.line.me/v2/bot/richmenu/list", token, method="GET").get("richmenus", [])
     for rm in existing:
         old_id = rm.get("richMenuId", "")
-        if old_id and old_id != menu_id and str(rm.get("name", "")).startswith("qnap-nas-ios"):
+        old_name = str(rm.get("name", ""))
+        if old_id and old_id != menu_id and (old_name.startswith("qnap-nas-ios") or old_name.startswith("qnap-nas-ghibli")):
             try:
                 _api(f"https://api.line.me/v2/bot/richmenu/{old_id}", token, method="DELETE")
             except Exception:
@@ -129,10 +130,10 @@ def main() -> None:
     token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or cfg.get("LINE_CHANNEL_ACCESS_TOKEN", "")
     public_url = os.environ.get("PUBLIC_BASE_URL") or cfg.get("PUBLIC_BASE_URL", "")
     access_token = os.environ.get("ACCESS_TOKEN") or cfg.get("ACCESS_TOKEN", "")
-    img_path = Path(os.environ.get("RICH_MENU_IMAGE", str(script_dir / "assets" / "rich_menu_ios.jpg")))
+    img_path = Path(os.environ.get("RICH_MENU_IMAGE", str(script_dir / "assets" / "rich_menu_ghibli.jpg")))
 
     menu_id = deploy_rich_menu(token, public_url, access_token, img_path)
-    print(f"✅ iPhone 風格 Rich Menu 已上線並設為預設面板：{menu_id}")
+    print(f"✅ 吉卜力溫暖風格 Rich Menu 已上線並設為預設面板：{menu_id}")
 
 
 if __name__ == "__main__":
