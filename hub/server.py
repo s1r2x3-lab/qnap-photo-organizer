@@ -10,13 +10,15 @@ import mimetypes
 import os
 import re
 import shutil
-import struct
+import threading
 import time
 import urllib.parse
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from auth import AuthManager, SESSION_TTL_SECONDS
 from backup_engine import BackupEngine
 from db import HubDB
 from line_bot import LineBot, fmt_size
@@ -26,6 +28,7 @@ PHOTO_ROOT = Path(os.environ.get("PHOTO_ROOT", "/share/CACHEDEV1_DATA/Multimedia
 INBOX_DIR = Path(os.environ.get("INBOX_DIR", "/share/CACHEDEV1_DATA/Multimedia/Mobile_Inbox")).resolve()
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data")).resolve()
 ACCESS_TOKEN = os.environ.get("ACCESS_TOKEN", "").strip()
+WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "").strip()
 SIGNING_SECRET = os.environ.get("SIGNING_SECRET", "nas-photo-sign-default").strip()
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
 LAN_BASE_URL = os.environ.get("LAN_BASE_URL", f"http://localhost:{PORT}").strip().rstrip("/")
@@ -38,13 +41,18 @@ AUTO_BACKUP_INTERVAL = int(os.environ.get("AUTO_BACKUP_INTERVAL_SECONDS", "600")
 TRASH_DIR = PHOTO_ROOT / "_待刪暫存區"
 TRASH_DIR.mkdir(parents=True, exist_ok=True)
 
-import threading as _threading
-
-_SYNC_LOCK = _threading.Lock()
+_SYNC_LOCK = threading.Lock()
 _SYNC_BATCH: dict[str, Any] = {
     "scanned": 0, "archived_photos": 0, "archived_videos": 0,
     "duplicates": 0, "errors": 0, "sample_paths": [],
 }
+
+auth = AuthManager(
+    data_dir=DATA_DIR,
+    api_token=ACCESS_TOKEN,
+    signing_secret=SIGNING_SECRET,
+    env_web_password=WEB_PASSWORD,
+)
 
 
 def detect_ext_from_bytes(head: bytes, content_type: str = "") -> str:
@@ -89,7 +97,6 @@ def extract_exif_jpeg_thumb(path: Path) -> bytes | None:
             head = f.read(65536)
         if not head.startswith(b"\xff\xd8"):
             return None
-        # Find second SOI (FFD8) inside APP1 EXIF header
         start = head.find(b"\xff\xd8", 2)
         if start < 0:
             return None
@@ -159,6 +166,119 @@ def restore_media(media_id: int) -> tuple[bool, str]:
     return True, f"已還原至原位：{orig_rel}"
 
 
+def purge_media(media_id: int) -> tuple[bool, int, str]:
+    """永久刪除「已在待刪暫存區內」的單一檔案，嚴格防止誤刪正常相簿檔案。"""
+    item = db.get_media(media_id)
+    if not item:
+        return False, 0, "找不到該檔案"
+    if not item["trashed"]:
+        return False, 0, "安全限制：只能永久刪除「待刪暫存區」內的檔案"
+    target = (PHOTO_ROOT / item["rel_path"]).resolve()
+    trash_root = TRASH_DIR.resolve()
+    try:
+        target.relative_to(trash_root)
+    except ValueError:
+        return False, 0, "路徑安全檢查失敗，已中止刪除"
+
+    freed = int(item.get("size") or 0)
+    if target.is_file():
+        try:
+            freed = max(freed, target.stat().st_size)
+            target.unlink()
+        except OSError as exc:
+            return False, 0, f"刪除磁碟檔案失敗：{exc}"
+    db.delete_media(media_id)
+    return True, freed, f"已永久刪除：{target.name}"
+
+
+def purge_all_trashed(ids: list[int] | None = None) -> dict[str, Any]:
+    """永久清空待刪暫存區（或指定的待刪項目清單）。"""
+    if ids is not None:
+        target_ids = [int(i) for i in ids if int(i) > 0][:500]
+    else:
+        target_ids = [int(it["id"]) for it in db.get_all_trashed()]
+    purged = 0
+    failed = 0
+    freed_bytes = 0
+    for mid in target_ids:
+        ok, freed, _ = purge_media(mid)
+        if ok:
+            purged += 1
+            freed_bytes += freed
+        else:
+            failed += 1
+    return {
+        "ok": True,
+        "purged": purged,
+        "failed": failed,
+        "freed_bytes": freed_bytes,
+        "freed_human": fmt_size(freed_bytes),
+    }
+
+
+def batch_media_action(action: str, ids: list[int]) -> dict[str, Any]:
+    """批次處理相片：favorite / unfavorite / trash / restore / purge。"""
+    clean_ids = []
+    seen = set()
+    for raw_id in ids:
+        try:
+            mid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            clean_ids.append(mid)
+        if len(clean_ids) >= 200:
+            break
+
+    if not clean_ids:
+        return {"ok": False, "error": "未選取任何項目"}
+
+    if action == "favorite":
+        n = db.batch_set_favorite(clean_ids, 1)
+        return {"ok": True, "action": action, "processed": n, "failed": len(clean_ids) - n, "freed_bytes": 0}
+    if action == "unfavorite":
+        n = db.batch_set_favorite(clean_ids, 0)
+        return {"ok": True, "action": action, "processed": n, "failed": len(clean_ids) - n, "freed_bytes": 0}
+
+    processed = 0
+    failed = 0
+    freed_bytes = 0
+    if action == "trash":
+        for mid in clean_ids:
+            ok, _ = trash_media(mid)
+            if ok:
+                processed += 1
+            else:
+                failed += 1
+    elif action == "restore":
+        for mid in clean_ids:
+            ok, _ = restore_media(mid)
+            if ok:
+                processed += 1
+            else:
+                failed += 1
+    elif action == "purge":
+        for mid in clean_ids:
+            ok, freed, _ = purge_media(mid)
+            if ok:
+                processed += 1
+                freed_bytes += freed
+            else:
+                failed += 1
+    else:
+        return {"ok": False, "error": f"不支援的批次動作：{action}"}
+
+    return {
+        "ok": True,
+        "action": action,
+        "processed": processed,
+        "failed": failed,
+        "freed_bytes": freed_bytes,
+        "freed_human": fmt_size(freed_bytes),
+    }
+
+
 backup_engine: BackupEngine
 line_bot: LineBot
 
@@ -198,71 +318,100 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>📸 QNAP NAS 相簿 Review & 自動備份中心</title>
 <style>
-  :root { --bg:#0d1117; --card:#161b22; --border:#2b313a; --text:#e6edf3; --muted:#8b949e; --accent:#2f81f7; --green:#2ea043; --red:#f85149; }
+  :root { --bg:#0d1117; --card:#161b22; --border:#2b313a; --text:#e6edf3; --muted:#8b949e; --accent:#2f81f7; --green:#2ea043; --red:#f85149; --amber:#d29922; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif; background:var(--bg); color:var(--text); }
-  header { position:sticky; top:0; z-index:20; background:rgba(13,17,23,.94); backdrop-filter:blur(10px); border-bottom:1px solid var(--border); padding:10px 12px; }
-  .top-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  header { position:sticky; top:0; z-index:20; background:rgba(13,17,23,.95); backdrop-filter:blur(10px); border-bottom:1px solid var(--border); padding:10px 12px 8px; }
+  .top-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
   .brand { font-weight:700; font-size:15px; display:flex; align-items:center; gap:6px; }
   .badge { font-size:11px; background:#1f2937; color:#93c5fd; padding:3px 8px; border-radius:999px; white-space:nowrap; }
   .tabs { display:flex; gap:6px; overflow-x:auto; padding:8px 0 2px; scrollbar-width:none; }
   .tabs::-webkit-scrollbar { display:none; }
-  .tab { flex:0 0 auto; border:1px solid var(--border); background:var(--card); color:var(--text); padding:6px 12px; border-radius:999px; font-size:13px; cursor:pointer; }
+  .tab { flex:0 0 auto; border:1px solid var(--border); background:var(--card); color:var(--text); padding:6px 11px; border-radius:999px; font-size:13px; cursor:pointer; white-space:nowrap; }
   .tab.active { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
-  .controls { display:flex; flex-wrap:wrap; gap:8px; padding:10px 12px 4px; align-items:center; }
-  select, button.btn { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; cursor:pointer; }
+  .search-wrap { display:flex; gap:6px; padding:8px 12px 2px; align-items:center; }
+  .search-wrap input { flex:1; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 11px; font-size:13px; outline:none; }
+  .search-wrap input:focus { border-color:var(--accent); }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; padding:8px 12px 4px; align-items:center; justify-content:space-between; }
+  .controls-left { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  select, button.btn, a.btn { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:13px; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:4px; }
+  button.btn:disabled { opacity:.45; cursor:not-allowed; }
   button.btn-primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
   button.btn-green { background:var(--green); border-color:var(--green); color:#fff; font-weight:600; }
   button.btn-red { background:var(--red); border-color:var(--red); color:#fff; font-weight:600; }
-  .meta-bar { padding:4px 12px 8px; font-size:12px; color:var(--muted); display:flex; justify-content:space-between; align-items:center; }
-  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:3px; padding:0 3px 80px; }
-  @media (min-width:720px){ .grid { grid-template-columns:repeat(5,1fr); gap:6px; padding:0 12px 80px; } }
+  button.btn-amber { background:#3a2b0d; border-color:var(--amber); color:#f2cc60; font-weight:600; }
+  .meta-bar { padding:4px 12px 8px; font-size:12px; color:var(--muted); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:3px; padding:0 3px 96px; }
+  @media (min-width:720px){ .grid { grid-template-columns:repeat(5,1fr); gap:6px; padding:0 12px 96px; } }
   @media (min-width:1100px){ .grid { grid-template-columns:repeat(7,1fr); } }
-  .tile { position:relative; aspect-ratio:1/1; background:#1b2028; overflow:hidden; cursor:pointer; border-radius:4px; }
+  .tile { position:relative; aspect-ratio:1/1; background:#1b2028; overflow:hidden; cursor:pointer; border-radius:4px; border:2px solid transparent; transition:border-color .12s, transform .12s; }
   .tile img { width:100%; height:100%; object-fit:cover; display:block; }
-  .tile .tag { position:absolute; bottom:4px; left:4px; background:rgba(0,0,0,.68); color:#fff; font-size:10px; padding:2px 5px; border-radius:4px; }
+  .tile.selected { border-color:#58a6ff; }
+  .tile.selected img, .tile.selected .video-ph { opacity:.76; transform:scale(.96); }
+  .tile .sel-box { position:absolute; top:5px; left:5px; width:22px; height:22px; border-radius:50%; border:2px solid rgba(255,255,255,.85); background:rgba(0,0,0,.45); color:#fff; display:none; align-items:center; justify-content:center; font-size:13px; font-weight:700; z-index:4; }
+  body.select-mode .tile .sel-box { display:flex; }
+  .tile.selected .sel-box { background:var(--accent); border-color:var(--accent); }
+  .tile .tag { position:absolute; bottom:4px; left:4px; background:rgba(0,0,0,.72); color:#fff; font-size:10px; padding:2px 5px; border-radius:4px; }
+  .tile .exact-dot { position:absolute; bottom:4px; right:4px; background:#d29922; color:#0d1117; font-size:9px; font-weight:700; padding:1px 4px; border-radius:4px; }
   .tile .fav-dot { position:absolute; top:4px; right:4px; font-size:14px; text-shadow:0 1px 4px #000; }
   .video-ph { width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; background:linear-gradient(135deg,#1e293b,#0f172a); color:#93c5fd; font-size:26px; }
   .video-ph span { font-size:11px; margin-top:4px; color:#cbd5e1; }
-  .pager { position:fixed; bottom:0; left:0; right:0; background:rgba(13,17,23,.95); border-top:1px solid var(--border); padding:8px 12px; display:flex; justify-content:space-between; align-items:center; z-index:15; }
+  .pager, .batch-bar { position:fixed; bottom:0; left:0; right:0; background:rgba(13,17,23,.96); border-top:1px solid var(--border); padding:8px 12px; display:flex; justify-content:space-between; align-items:center; z-index:15; gap:8px; flex-wrap:wrap; }
+  .batch-bar { display:none; background:#111b2a; border-top:1px solid var(--accent); z-index:18; }
+  .batch-bar.open { display:flex; }
   /* Lightbox */
-  .lb { position:fixed; inset:0; background:rgba(0,0,0,.96); z-index:50; display:none; flex-direction:column; }
+  .lb { position:fixed; inset:0; background:rgba(0,0,0,.97); z-index:50; display:none; flex-direction:column; touch-action:none; }
   .lb.open { display:flex; }
-  .lb-top { display:flex; justify-content:space-between; align-items:center; padding:10px 14px; border-bottom:1px solid #222; }
-  .lb-stage { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; padding:8px; }
-  .lb-stage img, .lb-stage video { max-width:100%; max-height:100%; object-fit:contain; border-radius:4px; }
-  .lb-info { padding:8px 14px; font-size:12px; color:#cbd5e1; background:#11161d; border-top:1px solid #222; }
+  .lb-top { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid #222; }
+  .lb-stage { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; padding:8px; user-select:none; }
+  .lb-stage img, .lb-stage video { max-width:100%; max-height:100%; object-fit:contain; border-radius:4px; transition:transform .16s ease-out, opacity .16s ease-out; }
+  .lb-nav-btn { position:absolute; top:50%; transform:translateY(-50%); background:rgba(0,0,0,.45); color:#fff; border:1px solid rgba(255,255,255,.18); width:40px; height:52px; border-radius:10px; font-size:18px; cursor:pointer; display:none; align-items:center; justify-content:center; }
+  @media (min-width:720px){ .lb-nav-btn { display:flex; } }
+  .lb-nav-prev { left:12px; }
+  .lb-nav-next { right:12px; }
+  .lb-info { padding:8px 14px; font-size:12px; color:#cbd5e1; background:#11161d; border-top:1px solid #222; line-height:1.5; }
   .lb-actions { display:flex; gap:8px; padding:10px 14px; background:#0d1117; justify-content:space-around; flex-wrap:wrap; }
-  .panel { padding:14px; max-width:760px; margin:0 auto 80px; }
+  .panel { padding:14px; max-width:760px; margin:0 auto 88px; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:12px; }
   .card h3 { margin:0 0 8px; font-size:15px; }
-  .kv { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px solid #21262d; font-size:13px; }
-  .toast { position:fixed; top:68px; left:50%; transform:translateX(-50%); background:#1f6feb; color:#fff; padding:8px 16px; border-radius:999px; font-size:13px; z-index:80; display:none; box-shadow:0 6px 20px rgba(0,0,0,.45); }
+  .kv { display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid #21262d; font-size:13px; gap:8px; align-items:center; }
+  .form-row { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; }
+  .form-row label { font-size:12px; color:var(--muted); }
+  .form-row input { width:100%; background:#0d1117; color:#fff; border:1px solid var(--border); border-radius:8px; padding:9px 11px; font-size:14px; }
+  .toast { position:fixed; top:68px; left:50%; transform:translateX(-50%); background:#1f6feb; color:#fff; padding:8px 16px; border-radius:999px; font-size:13px; z-index:80; display:none; box-shadow:0 6px 20px rgba(0,0,0,.45); max-width:90vw; text-align:center; }
 </style>
 </head>
 <body>
 <header>
   <div class="top-row">
     <div class="brand">📸 QNAP 相簿 Review</div>
-    <div style="display:flex;gap:6px;align-items:center;">
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
       <span class="badge" id="diskBadge">載入中...</span>
       <label class="btn btn-green" style="padding:5px 10px;font-size:12px;border-radius:8px;cursor:pointer;">
         📤 上傳備份
         <input id="uploadInput" type="file" multiple accept="image/*,video/*" style="display:none">
       </label>
+      <button class="btn" style="padding:5px 9px;font-size:12px;" onclick="doLogout()" title="登出並清除此裝置登入狀態">🚪 登出</button>
     </div>
   </div>
   <div class="tabs" id="tabs">
     <button class="tab active" data-mode="random">🎲 隨機回憶</button>
+    <button class="tab" data-mode="onthisday">📆 那年今日</button>
     <button class="tab" data-mode="year">📅 年份月份</button>
     <button class="tab" data-mode="feature">🖼️ 無日期分類</button>
     <button class="tab" data-mode="videos">🎬 影片</button>
     <button class="tab" data-mode="favorites">❤️ 收藏</button>
     <button class="tab" data-mode="recent">🆕 最新備份</button>
-    <button class="tab" data-mode="trashed">🗑️ 待刪暫存</button>
-    <button class="tab" data-mode="backup">📥 備份與 LINE</button>
+    <button class="tab" data-mode="trashed" id="tabTrashed">🗑️ 待刪暫存</button>
+    <button class="tab" data-mode="backup">⚙️ 備份・密碼・LINE</button>
   </div>
 </header>
+
+<div class="search-wrap" id="searchWrap">
+  <input id="searchInput" type="search" placeholder="🔍 搜尋檔名、相機型號、年月（例：Canon、iPhone、2011-05）">
+  <button class="btn btn-primary" id="searchBtn">搜尋</button>
+  <button class="btn" id="clearSearchBtn" style="display:none;" title="清除搜尋">✕</button>
+</div>
 
 <div class="controls" id="controls"></div>
 <div class="meta-bar" id="metaBar"></div>
@@ -275,10 +424,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <button class="btn btn-primary" id="nextPage">下一頁 ▶</button>
 </div>
 
+<div class="batch-bar" id="batchBar">
+  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+    <b id="batchCount" style="font-size:13px;color:#93c5fd;">已選 0 張</b>
+    <button class="btn" style="padding:5px 8px;font-size:12px;" onclick="selectAllPage()">全選本頁</button>
+    <button class="btn" style="padding:5px 8px;font-size:12px;" onclick="exitSelectMode()">取消</button>
+  </div>
+  <div id="batchActions" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+</div>
+
 <div class="lb" id="lightbox">
   <div class="lb-top">
     <span id="lbTitle" style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-    <button class="btn" onclick="closeLb()">✕ 關閉</button>
+    <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+      <span id="lbCounter" style="font-size:12px;color:#8b949e;"></span>
+      <button class="btn" onclick="closeLb()">✕ 關閉</button>
+    </div>
   </div>
   <div class="lb-stage" id="lbStage"></div>
   <div class="lb-info" id="lbInfo"></div>
@@ -288,22 +449,41 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <div class="toast" id="toast"></div>
 
 <script>
-let state = { mode:'random', year:'', ym:'', category:'', offset:0, limit:36, items:[], total:0, stats:null, curIdx:-1 };
+const NOW = new Date();
+let state = {
+  mode:'random', year:'', ym:'', category:'', q:'',
+  month: NOW.getMonth() + 1, day: NOW.getDate(), otdShuffle: false,
+  offset:0, limit:36, items:[], total:0, stats:null, curIdx:-1,
+  selectMode:false, selectedIds: new Set()
+};
 
 function toast(msg){
   const t = document.getElementById('toast');
   t.textContent = msg; t.style.display='block';
-  clearTimeout(window._tt); window._tt = setTimeout(()=>t.style.display='none', 2600);
+  clearTimeout(window._tt); window._tt = setTimeout(()=>t.style.display='none', 2800);
 }
 function fmtSize(b){
   const u=['B','KB','MB','GB','TB']; let i=0, v=Number(b||0);
   while(v>=1024 && i<u.length-1){ v/=1024; i++; }
   return v.toFixed(1)+' '+u[i];
 }
+function escHtml(s){
+  return String(s||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 async function api(url, opts){
   const r = await fetch(url, opts);
-  if(r.status===401){ alert('存取權杖無效，請由正確連結開啟'); throw new Error('401'); }
+  if(r.status===401){
+    toast('登入已過期，請重新登入');
+    setTimeout(()=>location.reload(), 600);
+    throw new Error('401');
+  }
   return r.json();
+}
+
+async function doLogout(){
+  if(!confirm('確定要登出嗎？（登出後下次需重新輸入密碼）')) return;
+  await fetch('/api/auth/logout', {method:'POST'});
+  location.href = '/';
 }
 
 async function init(){
@@ -311,6 +491,7 @@ async function init(){
   if(qs.get('mode')) state.mode = qs.get('mode');
   if(qs.get('year')) state.year = qs.get('year');
   if(qs.get('ym')) state.ym = qs.get('ym');
+  if(qs.get('q')){ state.q = qs.get('q'); document.getElementById('searchInput').value = state.q; }
   await refreshStats();
   selectTab(state.mode, false);
   if(qs.get('open')){
@@ -324,22 +505,46 @@ async function refreshStats(){
   const data = await api('/api/stats');
   state.stats = data;
   document.getElementById('diskBadge').textContent = `剩餘 ${data.disk_free_human} ｜ ${data.total.toLocaleString()} 檔`;
+  const tt = document.getElementById('tabTrashed');
+  tt.textContent = data.trashed > 0 ? `🗑️ 待刪 (${data.trashed})` : '🗑️ 待刪暫存';
 }
 
 document.getElementById('tabs').addEventListener('click', e=>{
   const btn = e.target.closest('.tab');
   if(!btn) return;
+  exitSelectMode();
   selectTab(btn.dataset.mode, true);
 });
 
+function runSearch(){
+  state.q = document.getElementById('searchInput').value.trim();
+  state.offset = 0;
+  document.getElementById('clearSearchBtn').style.display = state.q ? 'inline-flex' : 'none';
+  if(state.mode === 'backup'){
+    selectTab('random', false);
+    return;
+  }
+  loadItems();
+}
+document.getElementById('searchBtn').onclick = runSearch;
+document.getElementById('searchInput').addEventListener('keydown', e=>{ if(e.key==='Enter') runSearch(); });
+document.getElementById('clearSearchBtn').onclick = ()=>{
+  document.getElementById('searchInput').value = '';
+  state.q = ''; state.offset = 0;
+  document.getElementById('clearSearchBtn').style.display = 'none';
+  loadItems();
+};
+
 async function selectTab(mode, resetFilter){
   state.mode = mode; state.offset = 0;
-  if(resetFilter){ state.year=''; state.ym=''; state.category=''; }
+  if(resetFilter){ state.year=''; state.ym=''; state.category=''; state.otdShuffle=false; }
   document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active', b.dataset.mode===mode));
   const isBackup = mode === 'backup';
+  document.getElementById('searchWrap').style.display = isBackup ? 'none' : 'flex';
   document.getElementById('grid').style.display = isBackup ? 'none' : 'grid';
-  document.getElementById('pager').style.display = isBackup ? 'none' : 'flex';
+  document.getElementById('pager').style.display = (isBackup || state.selectMode) ? 'none' : 'flex';
   document.getElementById('backupPanel').style.display = isBackup ? 'block' : 'none';
+  document.getElementById('clearSearchBtn').style.display = state.q ? 'inline-flex' : 'none';
   if(isBackup){
     document.getElementById('controls').innerHTML = '';
     document.getElementById('metaBar').innerHTML = '';
@@ -352,29 +557,48 @@ async function selectTab(mode, resetFilter){
 
 async function renderControls(){
   const box = document.getElementById('controls');
-  box.innerHTML = '';
+  let leftHtml = '';
   if(state.mode === 'random'){
-    box.innerHTML = `<button class="btn btn-primary" onclick="loadItems()">🎲 再換一批隨機回憶</button>`;
+    leftHtml = `<button class="btn btn-primary" onclick="loadItems()">🎲 再換一批隨機回憶</button>`;
+  } else if(state.mode === 'onthisday'){
+    let mOpts = '';
+    for(let m=1; m<=12; m++){
+      mOpts += `<option value="${m}" ${m===state.month?'selected':''}>歷年 ${m} 月</option>`;
+    }
+    leftHtml = `
+      <select id="selOtdMonth">${mOpts}</select>
+      <button class="btn ${state.otdShuffle?'btn-primary':''}" id="btnOtdShuffle">🎲 隨機抽那年今月</button>
+    `;
   } else if(state.mode === 'year'){
     const years = state.stats ? state.stats.years : [];
     if(!state.year && years.length) state.year = years[0].year;
-    let html = `<select id="selYear">`;
-    for(const y of years){ html += `<option value="${y.year}" ${y.year===state.year?'selected':''}>${y.year} 年 (${y.count.toLocaleString()})</option>`; }
-    html += `</select><select id="selMonth"><option value="">全部月份</option></select>`;
-    box.innerHTML = html;
+    let yOpts = years.map(y=>`<option value="${y.year}" ${y.year===state.year?'selected':''}>${y.year} 年 (${y.count.toLocaleString()})</option>`).join('');
+    leftHtml = `<select id="selYear">${yOpts}</select><select id="selMonth"><option value="">全部月份</option></select>`;
+  } else if(state.mode === 'feature'){
+    const cats = state.stats ? state.stats.feature_categories : [];
+    if(!state.category && cats.length) state.category = cats[0].category;
+    let cOpts = cats.map(c=>{
+      const label = c.category.replace('01_相片_依特徵_無日期/','');
+      return `<option value="${escHtml(c.category)}" ${c.category===state.category?'selected':''}>${escHtml(label)} (${c.count.toLocaleString()})</option>`;
+    }).join('');
+    leftHtml = `<select id="selCat">${cOpts}</select>`;
+  } else if(state.mode === 'trashed'){
+    const trCnt = state.stats ? state.stats.trashed : 0;
+    const trBytes = state.stats ? state.stats.trashed_bytes : 0;
+    leftHtml = `<button class="btn btn-red" onclick="purgeAllTrash()" ${trCnt===0?'disabled':''}>🔥 一鍵清空待刪暫存區 (${trCnt} 檔 / ${fmtSize(trBytes)})</button>`;
+  }
+
+  const selLabel = state.selectMode ? '✅ 結束批次選取' : '☑️ 批次選取';
+  box.innerHTML = `<div class="controls-left">${leftHtml}</div><button class="btn ${state.selectMode?'btn-amber':''}" id="toggleSelectBtn" onclick="toggleSelectMode()">${selLabel}</button>`;
+
+  if(state.mode === 'onthisday'){
+    document.getElementById('selOtdMonth').onchange = e=>{ state.month=Number(e.target.value); state.offset=0; loadItems(); };
+    document.getElementById('btnOtdShuffle').onclick = ()=>{ state.otdShuffle = !state.otdShuffle; state.offset=0; renderControls(); loadItems(); };
+  } else if(state.mode === 'year'){
     document.getElementById('selYear').onchange = async e=>{ state.year=e.target.value; state.ym=''; state.offset=0; await loadMonths(); await loadItems(); };
     document.getElementById('selMonth').onchange = async e=>{ state.ym=e.target.value; state.offset=0; await loadItems(); };
     await loadMonths();
   } else if(state.mode === 'feature'){
-    const cats = state.stats ? state.stats.feature_categories : [];
-    if(!state.category && cats.length) state.category = cats[0].category;
-    let html = `<select id="selCat">`;
-    for(const c of cats){
-      const label = c.category.replace('01_相片_依特徵_無日期/','');
-      html += `<option value="${c.category}" ${c.category===state.category?'selected':''}>${label} (${c.count.toLocaleString()})</option>`;
-    }
-    html += `</select>`;
-    box.innerHTML = html;
     document.getElementById('selCat').onchange = async e=>{ state.category=e.target.value; state.offset=0; await loadItems(); };
   }
 }
@@ -388,35 +612,169 @@ async function loadMonths(){
   sel.innerHTML = html;
 }
 
+function toggleSelectMode(){
+  if(state.selectMode){ exitSelectMode(); return; }
+  state.selectMode = true;
+  state.selectedIds.clear();
+  document.body.classList.add('select-mode');
+  document.getElementById('pager').style.display = 'none';
+  document.getElementById('batchBar').classList.add('open');
+  renderControls();
+  updateBatchBar();
+  renderGridSelection();
+}
+function exitSelectMode(){
+  state.selectMode = false;
+  state.selectedIds.clear();
+  document.body.classList.remove('select-mode');
+  document.getElementById('batchBar').classList.remove('open');
+  if(state.mode !== 'backup') document.getElementById('pager').style.display = 'flex';
+  if(state.mode !== 'backup') renderControls();
+  renderGridSelection();
+}
+function selectAllPage(){
+  const allSelected = state.items.length > 0 && state.items.every(it=>state.selectedIds.has(it.id));
+  if(allSelected){ state.items.forEach(it=>state.selectedIds.delete(it.id)); }
+  else { state.items.forEach(it=>state.selectedIds.add(it.id)); }
+  updateBatchBar();
+  renderGridSelection();
+}
+function updateBatchBar(){
+  const n = state.selectedIds.size;
+  document.getElementById('batchCount').textContent = `已選 ${n} 張`;
+  const act = document.getElementById('batchActions');
+  if(state.mode === 'trashed'){
+    act.innerHTML = `
+      <button class="btn btn-green" style="padding:5px 9px;font-size:12px;" onclick="runBatch('restore')" ${n===0?'disabled':''}>↩️ 批次還原</button>
+      <button class="btn btn-red" style="padding:5px 9px;font-size:12px;" onclick="runBatch('purge')" ${n===0?'disabled':''}>🔥 批次永久刪除</button>
+    `;
+  } else {
+    act.innerHTML = `
+      <button class="btn btn-primary" style="padding:5px 9px;font-size:12px;" onclick="runBatch('favorite')" ${n===0?'disabled':''}>❤️ 收藏</button>
+      <button class="btn" style="padding:5px 9px;font-size:12px;" onclick="runBatch('unfavorite')" ${n===0?'disabled':''}>🤍 取消收藏</button>
+      <button class="btn btn-red" style="padding:5px 9px;font-size:12px;" onclick="runBatch('trash')" ${n===0?'disabled':''}>🗑️ 移至待刪</button>
+    `;
+  }
+}
+function renderGridSelection(){
+  document.querySelectorAll('.tile[data-id]').forEach(el=>{
+    const id = Number(el.dataset.id);
+    const sel = state.selectedIds.has(id);
+    el.classList.toggle('selected', sel);
+    const box = el.querySelector('.sel-box');
+    if(box) box.textContent = sel ? '✓' : '';
+  });
+}
+
+async function runBatch(action){
+  const ids = Array.from(state.selectedIds);
+  if(!ids.length) return;
+  if(action === 'purge'){
+    if(!confirm(`⚠️ 確定要「永久刪除」選取的 ${ids.length} 個檔案嗎？\n此動作無法還原！`)) return;
+  }
+  const r = await api('/api/batch', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({action, ids})
+  });
+  if(!r.ok){ toast('⚠️ '+(r.error||'操作失敗')); return; }
+  const msgMap = {
+    favorite:`❤️ 已批次收藏 ${r.processed} 個項目`,
+    unfavorite:`🤍 已取消收藏 ${r.processed} 個項目`,
+    trash:`🗑️ 已移至待刪暫存區 ${r.processed} 個項目（可還原）`,
+    restore:`↩️ 已批次還原 ${r.processed} 個項目`,
+    purge:`🔥 已永久刪除 ${r.processed} 個項目，釋放 ${r.freed_human}`
+  };
+  toast(msgMap[action] || '✅ 批次操作完成');
+  state.selectedIds.clear();
+  updateBatchBar();
+  await refreshStats();
+  await renderControls();
+  await loadItems();
+}
+
+async function purgeAllTrash(){
+  const trCnt = state.stats ? state.stats.trashed : 0;
+  const trBytes = state.stats ? state.stats.trashed_bytes : 0;
+  if(trCnt === 0) return;
+  if(!confirm(`⚠️ 確定要「永久清空」待刪暫存區內的全部 ${trCnt} 個檔案（共 ${fmtSize(trBytes)}）嗎？\n\n清空後將從硬碟永久刪除，無法還原！`)) return;
+  if(!confirm(`再次確認：真的要永久刪除全部 ${trCnt} 個待刪檔案並釋放 ${fmtSize(trBytes)} 空間嗎？`)) return;
+  const r = await api('/api/trash/purge', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({all:true})
+  });
+  toast(`🔥 已永久清空 ${r.purged} 個檔案，成功釋放 ${r.freed_human}！`);
+  await refreshStats();
+  await renderControls();
+  await loadItems();
+}
+
 async function loadItems(){
   const p = new URLSearchParams({
     mode: state.mode, year: state.year, ym: state.ym, category: state.category,
+    q: state.q, month: state.month, day: state.day, shuffle: state.otdShuffle ? '1' : '0',
     limit: state.limit, offset: state.offset
   });
   const data = await api('/api/media?'+p.toString());
   state.items = data.items || [];
   state.total = data.total || 0;
-  document.getElementById('metaBar').innerHTML = `<span>共 <b>${state.total.toLocaleString()}</b> 個項目</span><span>點擊相片可檢視大圖、收藏或移至待刪</span>`;
+
+  let leftMeta = `共 <b>${state.total.toLocaleString()}</b> 個項目`;
+  if(state.mode === 'onthisday'){
+    const yrs = (data.years || []).map(y=>y.year);
+    const span = yrs.length ? `（橫跨 ${yrs[yrs.length-1]}–${yrs[0]} 共 ${yrs.length} 個年份）` : '';
+    leftMeta = `📆 歷年 ${state.month} 月回憶：共 <b>${state.total.toLocaleString()}</b> 檔 ${span}`;
+  }
+  if(state.q){
+    leftMeta += ` ｜ 搜尋「<b>${escHtml(state.q)}</b>」`;
+  }
+  const rightMeta = state.selectMode ? '點選照片勾選／取消勾選' : '點擊檢視大圖（支援左右滑動切換）';
+  document.getElementById('metaBar').innerHTML = `<span>${leftMeta}</span><span>${rightMeta}</span>`;
+
   const grid = document.getElementById('grid');
   grid.innerHTML = state.items.map((it, idx)=>{
     const label = it.exif_ym || it.exif_year || (it.media_kind==='video'?'影片':'');
     const fav = it.favorite ? `<div class="fav-dot">❤️</div>` : '';
-    if(it.media_kind === 'video'){
-      return `<div class="tile" onclick="openLb(${idx})"><div class="video-ph">🎬<span>${fmtSize(it.size)}</span></div><div class="tag">${label||'影片'}</div>${fav}</div>`;
-    }
-    return `<div class="tile" onclick="openLb(${idx})"><img loading="lazy" src="/media/thumb/${it.id}" alt=""><div class="tag">${label}</div>${fav}</div>`;
-  }).join('') || `<div style="grid-column:1/-1;text-align:center;padding:48px;color:var(--muted);">這個分類目前沒有項目</div>`;
+    const exact = it.exact_day ? `<div class="exact-dot">今日</div>` : '';
+    const selCls = state.selectedIds.has(it.id) ? 'selected' : '';
+    const selMark = state.selectedIds.has(it.id) ? '✓' : '';
+    const body = it.media_kind === 'video'
+      ? `<div class="video-ph">🎬<span>${fmtSize(it.size)}</span></div>`
+      : `<img loading="lazy" src="/media/thumb/${it.id}" alt="">`;
+    return `<div class="tile ${selCls}" data-id="${it.id}" onclick="onTileClick(${idx})"><div class="sel-box">${selMark}</div>${body}<div class="tag">${escHtml(label||'影片')}</div>${fav}${exact}</div>`;
+  }).join('') || `<div style="grid-column:1/-1;text-align:center;padding:48px;color:var(--muted);">這個分類或搜尋條件目前沒有項目</div>`;
 
+  const isRandomMode = (state.mode==='random' && !state.q) || (state.mode==='onthisday' && state.otdShuffle);
   const page = Math.floor(state.offset / state.limit) + 1;
   const pages = Math.max(1, Math.ceil(state.total / state.limit));
-  document.getElementById('pageInfo').textContent = state.mode==='random' ? '隨機抽樣模式' : `第 ${page} / ${pages} 頁`;
-  document.getElementById('prevPage').disabled = state.mode==='random' || state.offset <= 0;
-  document.getElementById('nextPage').textContent = state.mode==='random' ? '🎲 換一批' : '下一頁 ▶';
-  document.getElementById('nextPage').disabled = state.mode!=='random' && (state.offset + state.limit >= state.total);
+  document.getElementById('pageInfo').textContent = isRandomMode ? '隨機抽樣模式' : `第 ${page} / ${pages} 頁`;
+  document.getElementById('prevPage').disabled = isRandomMode || state.offset <= 0;
+  document.getElementById('nextPage').textContent = isRandomMode ? '🎲 換一批' : '下一頁 ▶';
+  document.getElementById('nextPage').disabled = !isRandomMode && (state.offset + state.limit >= state.total);
 }
 
-document.getElementById('prevPage').onclick = ()=>{ if(state.offset>0){ state.offset=Math.max(0,state.offset-state.limit); loadItems(); window.scrollTo(0,0); } };
-document.getElementById('nextPage').onclick = ()=>{ if(state.mode==='random'){ loadItems(); window.scrollTo(0,0); } else { state.offset+=state.limit; loadItems(); window.scrollTo(0,0); } };
+function onTileClick(idx){
+  const it = state.items[idx];
+  if(!it) return;
+  if(state.selectMode){
+    if(state.selectedIds.has(it.id)) state.selectedIds.delete(it.id);
+    else state.selectedIds.add(it.id);
+    updateBatchBar();
+    renderGridSelection();
+    return;
+  }
+  openLb(idx);
+}
+
+document.getElementById('prevPage').onclick = ()=>{
+  if(state.offset>0){ state.offset=Math.max(0,state.offset-state.limit); loadItems(); window.scrollTo(0,0); }
+};
+document.getElementById('nextPage').onclick = ()=>{
+  const isRandomMode = (state.mode==='random' && !state.q) || (state.mode==='onthisday' && state.otdShuffle);
+  if(isRandomMode){ loadItems(); window.scrollTo(0,0); }
+  else { state.offset+=state.limit; loadItems(); window.scrollTo(0,0); }
+};
 
 function openLb(idx){
   state.curIdx = idx;
@@ -424,37 +782,84 @@ function openLb(idx){
   if(!it) return;
   document.getElementById('lightbox').classList.add('open');
   document.getElementById('lbTitle').textContent = it.rel_path.split('/').pop();
+  document.getElementById('lbCounter').textContent = `${idx + 1} / ${state.items.length}`;
   const stage = document.getElementById('lbStage');
-  if(it.media_kind === 'video'){
-    stage.innerHTML = `<video controls autoplay playsinline src="/media/raw/${it.id}"></video>`;
-  } else {
-    stage.innerHTML = `<img src="/media/raw/${it.id}" alt="">`;
-  }
+  const mediaHtml = it.media_kind === 'video'
+    ? `<video controls autoplay playsinline src="/media/raw/${it.id}"></video>`
+    : `<img id="lbMediaEl" src="/media/raw/${it.id}" alt="">`;
+  stage.innerHTML = `
+    <button class="lb-nav-btn lb-nav-prev" onclick="navLb(-1)" ${idx<=0?'style="opacity:.3"':''}>‹</button>
+    ${mediaHtml}
+    <button class="lb-nav-btn lb-nav-next" onclick="navLb(1)" ${idx>=state.items.length-1?'style="opacity:.3"':''}>›</button>
+  `;
   document.getElementById('lbInfo').innerHTML =
-    `📅 ${it.exif_ym||it.exif_year||'無日期'} ｜ 📷 ${it.camera_model||'無相機資訊'} ｜ 📐 ${it.width||'?'}×${it.height||'?'} ｜ 💾 ${fmtSize(it.size)}<br><span style="color:#8b949e">📁 ${it.rel_path}</span>`;
+    `📅 ${escHtml(it.exif_ym||it.exif_year||'無日期')} ｜ 📷 ${escHtml(it.camera_model||'無相機資訊')} ｜ 📐 ${it.width||'?'}×${it.height||'?'} ｜ 💾 ${fmtSize(it.size)}<br><span style="color:#8b949e">📁 ${escHtml(it.rel_path)} ｜ 👆 左右滑動切圖・下滑關閉</span>`;
 
-  const trashBtn = it.trashed
-    ? `<button class="btn btn-green" onclick="doRestore(${it.id})">↩️ 還原回原相簿</button>`
-    : `<button class="btn btn-red" onclick="doTrash(${it.id})">🗑️ 移至待刪暫存</button>`;
+  const trashBtns = it.trashed
+    ? `<button class="btn btn-green" onclick="doRestore(${it.id})">↩️ 還原</button><button class="btn btn-red" onclick="doPurgeOne(${it.id})">🔥 永久刪除</button>`
+    : `<button class="btn btn-red" onclick="doTrash(${it.id})">🗑️ 移至待刪</button>`;
   document.getElementById('lbActions').innerHTML = `
-    <button class="btn" onclick="navLb(-1)">◀ 上一張</button>
-    <button class="btn" onclick="doFav(${it.id})">${it.favorite?'❤️ 已收藏':'🤍 加入收藏'}</button>
-    ${trashBtn}
-    <a class="btn" href="/media/raw/${it.id}?download=1" style="text-decoration:none;">⬇️ 原檔</a>
-    <button class="btn" onclick="navLb(1)">下一張 ▶</button>
+    <button class="btn" onclick="navLb(-1)" ${idx<=0?'disabled':''}>◀ 上一張</button>
+    <button class="btn" onclick="doFav(${it.id})">${it.favorite?'❤️ 已收藏':'🤍 收藏'}</button>
+    ${trashBtns}
+    <a class="btn" href="/media/raw/${it.id}?download=1">⬇️ 原檔</a>
+    <button class="btn" onclick="navLb(1)" ${idx>=state.items.length-1?'disabled':''}>下一張 ▶</button>
   `;
 }
 function closeLb(){
   document.getElementById('lbStage').innerHTML = '';
   document.getElementById('lightbox').classList.remove('open');
+  state.curIdx = -1;
 }
 function navLb(delta){
   const n = state.curIdx + delta;
-  if(n >= 0 && n < state.items.length) openLb(n);
+  if(n >= 0 && n < state.items.length){ openLb(n); }
+  else { toast(delta > 0 ? '已是本頁最後一張' : '已是本頁第一張'); }
 }
+
+// 燈箱觸控手勢：左右滑動切換上／下一張，下滑關閉
+(function bindSwipe(){
+  const stage = document.getElementById('lbStage');
+  let sx=0, sy=0, dx=0, dy=0, tracking=false;
+  stage.addEventListener('touchstart', e=>{
+    if(e.touches.length !== 1) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; dx = 0; dy = 0; tracking = true;
+  }, {passive:true});
+  stage.addEventListener('touchmove', e=>{
+    if(!tracking || e.touches.length !== 1) return;
+    dx = e.touches[0].clientX - sx;
+    dy = e.touches[0].clientY - sy;
+    const el = document.getElementById('lbMediaEl');
+    if(el && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 12){
+      el.style.transition = 'none';
+      el.style.transform = `translateX(${Math.max(-140, Math.min(140, dx * 0.65))}px)`;
+    }
+  }, {passive:true});
+  stage.addEventListener('touchend', ()=>{
+    if(!tracking) return;
+    tracking = false;
+    const el = document.getElementById('lbMediaEl');
+    if(el){ el.style.transition = 'transform .16s ease-out'; el.style.transform = 'translateX(0)'; }
+    if(Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.2){
+      navLb(dx < 0 ? 1 : -1);
+    } else if(dy >= 95 && Math.abs(dy) > Math.abs(dx) * 1.4){
+      closeLb();
+    }
+  }, {passive:true});
+})();
+
+// 鍵盤快捷鍵（電腦瀏覽超順手）
+document.addEventListener('keydown', e=>{
+  if(!document.getElementById('lightbox').classList.contains('open')) return;
+  if(e.key === 'ArrowLeft') navLb(-1);
+  else if(e.key === 'ArrowRight') navLb(1);
+  else if(e.key === 'Escape') closeLb();
+  else if((e.key === 'f' || e.key === 'F') && state.items[state.curIdx]) doFav(state.items[state.curIdx].id);
+});
+
 async function doFav(id){
   const r = await api('/api/favorite/'+id, {method:'POST'});
-  state.items[state.curIdx].favorite = r.favorite;
+  if(state.items[state.curIdx]) state.items[state.curIdx].favorite = r.favorite;
   toast(r.favorite ? '❤️ 已加入收藏' : '🤍 已取消收藏');
   openLb(state.curIdx);
   loadItems();
@@ -467,7 +872,13 @@ async function doTrash(id){
 async function doRestore(id){
   const r = await api('/api/restore/'+id, {method:'POST'});
   toast(r.ok ? '↩️ 已還原回原本資料夾' : '⚠️ '+r.message);
-  closeLb(); await refreshStats(); await loadItems();
+  closeLb(); await refreshStats(); await renderControls(); await loadItems();
+}
+async function doPurgeOne(id){
+  if(!confirm('⚠️ 確定要「永久刪除」這張檔案嗎？此動作無法還原！')) return;
+  const r = await api('/api/purge/'+id, {method:'POST'});
+  toast(r.ok ? `🔥 已永久刪除（釋放 ${r.freed_human}）` : '⚠️ '+r.message);
+  closeLb(); await refreshStats(); await renderControls(); await loadItems();
 }
 
 // 手機網頁直傳備份
@@ -492,35 +903,66 @@ document.getElementById('uploadInput').addEventListener('change', async e=>{
 });
 
 async function renderBackupPanel(){
-  const d = await api('/api/backup/status');
+  const [d, authSt] = await Promise.all([api('/api/backup/status'), api('/api/auth/status')]);
   const runsHtml = (d.recent_runs || []).map(r=>
-    `<div class="kv"><span>${r.run_at} (${r.source})</span><span>+${r.archived_photos}照 / +${r.archived_videos}影 / 略過${r.duplicates}重複</span></div>`
+    `<div class="kv"><span>${escHtml(r.run_at)} (${escHtml(r.source)})</span><span>+${r.archived_photos}照 / +${r.archived_videos}影 / 略過${r.duplicates}重複</span></div>`
   ).join('') || '<div style="color:var(--muted);font-size:13px;">尚無自動備份紀錄</div>';
+
+  const srcMap = {
+    custom_file: '✅ 網頁自訂加密密碼（PBKDF2-SHA256）',
+    env_web_password: '✅ 獨立登入密碼（.env WEB_PASSWORD）',
+    fallback_access_token: '⚠️ 沿用自動備份 Token（建議下方設定獨立好記密碼）',
+    disabled: '未啟用驗證'
+  };
 
   document.getElementById('backupPanel').innerHTML = `
     <div class="card">
+      <h3>🔒 登入密碼與帳密分離安全設定</h3>
+      <div class="kv"><span>帳密分離狀態</span><b>${authSt.separated ? '✅ 已分離（改密碼不影響 iPhone 自動備份）' : '⚠️ 尚未分離'}</b></div>
+      <div class="kv"><span>目前登入密碼來源</span><span>${srcMap[authSt.password_source] || authSt.password_source}</span></div>
+      <div class="kv"><span>防暴力破解保護</span><span>✅ 單一 IP 10 分鐘最多失敗 10 次自動鎖定</span></div>
+      <form id="pwForm" style="margin-top:12px;" onsubmit="submitPasswordChange(event)">
+        <div class="form-row">
+          <label>目前登入密碼</label>
+          <input id="curPw" type="password" autocomplete="current-password" placeholder="輸入目前登入密碼" required>
+        </div>
+        <div class="form-row">
+          <label>新自訂密碼（至少 6 個字元，改完後其他舊裝置會自動登出）</label>
+          <input id="newPw" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="輸入你好記的新密碼" required>
+        </div>
+        <div class="form-row">
+          <label>再次確認新密碼</label>
+          <input id="cfmPw" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="再輸入一次新密碼" required>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="submit" class="btn btn-primary">💾 更新網頁登入密碼</button>
+          <button type="button" class="btn" onclick="togglePwVis()">👁️ 顯示／隱藏密碼</button>
+        </div>
+      </form>
+    </div>
+    <div class="card">
       <h3>📱 iPhone 原生「捷徑」全自動備份（免裝任何 App！）</h3>
       <p style="font-size:12px;color:var(--muted);margin:0 0 10px;line-height:1.5;">
-        在 iPhone 內建「捷徑 App → 自動化 → 新增個人自動化」設為<b>每天 23:00 或接上充電器時（立即執行、不詢問）</b>：
+        以下自動備份網址使用專屬 <b>API Token</b>，與網頁登入密碼完全分離——你隨時改網頁密碼都不必重設 iPhone 捷徑！
       </p>
       <ol style="font-size:12px;color:#cbd5e1;padding-left:18px;margin:0 0 10px;line-height:1.7;">
         <li>動作 1：<b>尋找相片</b> → 篩選條件「拍攝日期 在最近 2 天內」</li>
         <li>動作 2：<b>重複執行每一項目</b>（對象：相片）</li>
-        <li>迴圈內動作：<b>取得 URL 內容</b> → 貼上「同步上傳網址」、方法選 <b>POST</b>、要求內文選 <b>檔案 → 重複項目</b>（免填任何標頭，NAS 自動辨識 HEIC/JPG/MOV 與 SHA-256 去重！）</li>
-        <li>迴圈外動作（選填）：<b>取得 URL 內容</b> → 貼上「完成通知網址」、方法選 <b>POST</b>（自動觸發 LINE 備份結報推播）</li>
+        <li>迴圈內動作：<b>取得 URL 內容</b> → 貼上「同步上傳網址」、方法選 <b>POST</b>、要求內文選 <b>檔案 → 重複項目</b></li>
+        <li>迴圈外動作（選填）：<b>取得 URL 內容</b> → 貼上「完成通知網址」、方法選 <b>POST</b>（自動觸發 LINE 結報推播）</li>
       </ol>
-      <div class="kv" style="flex-direction:column;gap:6px;">
+      <div class="kv" style="flex-direction:column;align-items:stretch;gap:6px;">
         <span>🔗 自動同步上傳網址（POST 檔案）：</span>
         <div style="display:flex;gap:6px;">
-          <input readonly value="${d.auto_sync_url}" style="flex:1;background:#0d1117;color:#93c5fd;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:11px;">
-          <button class="btn btn-primary" onclick="copyText('${d.auto_sync_url}')">複製</button>
+          <input readonly value="${escHtml(d.auto_sync_url)}" style="flex:1;background:#0d1117;color:#93c5fd;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:11px;">
+          <button class="btn btn-primary" onclick="copyText('${escHtml(d.auto_sync_url)}')">複製</button>
         </div>
       </div>
-      <div class="kv" style="flex-direction:column;gap:6px;border-bottom:none;">
+      <div class="kv" style="flex-direction:column;align-items:stretch;gap:6px;border-bottom:none;">
         <span>🔔 完成通知網址（POST 觸發 LINE 結報）：</span>
         <div style="display:flex;gap:6px;">
-          <input readonly value="${d.auto_sync_finish_url}" style="flex:1;background:#0d1117;color:#86efac;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:11px;">
-          <button class="btn btn-green" onclick="copyText('${d.auto_sync_finish_url}')">複製</button>
+          <input readonly value="${escHtml(d.auto_sync_finish_url)}" style="flex:1;background:#0d1117;color:#86efac;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:11px;">
+          <button class="btn btn-green" onclick="copyText('${escHtml(d.auto_sync_finish_url)}')">複製</button>
         </div>
       </div>
     </div>
@@ -536,15 +978,38 @@ async function renderBackupPanel(){
     <div class="card">
       <h3>💬 LINE Bot 整合狀態</h3>
       <div class="kv"><span>LINE 憑證狀態</span><b>${d.line_configured ? '✅ 已啟用' : '⏳ 尚未填入 LINE Channel 憑證'}</b></div>
-      <div class="kv"><span>永久 HTTPS 網址</span><span>${d.public_base_url || '（尚未設定）'}</span></div>
-      <div class="kv"><span>LINE Webhook URL</span><code>${(d.public_base_url||'') + '/line/webhook'}</code></div>
-      <div class="kv"><span>LINE 自動通知對象</span><span>${d.notify_user_id || '（尚未綁定，在 LINE 傳「選單」即可自動綁定）'}</span></div>
+      <div class="kv"><span>永久 HTTPS 網址</span><span>${escHtml(d.public_base_url || '（尚未設定）')}</span></div>
+      <div class="kv"><span>LINE Webhook URL</span><code>${escHtml((d.public_base_url||'') + '/line/webhook')}</code></div>
+      <div class="kv"><span>LINE 自動通知對象</span><span>${escHtml(d.notify_user_id || '（尚未綁定，在 LINE 傳「選單」即可自動綁定）')}</span></div>
     </div>
     <div class="card">
       <h3>🕒 最近備份歸檔紀錄</h3>
       ${runsHtml}
     </div>
   `;
+}
+
+function togglePwVis(){
+  for(const id of ['curPw','newPw','cfmPw']){
+    const el = document.getElementById(id);
+    if(el) el.type = el.type === 'password' ? 'text' : 'password';
+  }
+}
+
+async function submitPasswordChange(ev){
+  ev.preventDefault();
+  const cur = document.getElementById('curPw').value;
+  const nw = document.getElementById('newPw').value;
+  const cf = document.getElementById('cfmPw').value;
+  if(nw !== cf){ toast('❌ 兩次輸入的新密碼不一致'); return; }
+  const r = await api('/api/auth/password', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({current_password: cur, new_password: nw})
+  });
+  if(!r.ok){ toast('❌ ' + (r.message || '修改失敗')); return; }
+  toast('✅ ' + r.message);
+  await renderBackupPanel();
 }
 
 function copyText(txt){
@@ -575,21 +1040,26 @@ LOGIN_HTML = r"""<!DOCTYPE html>
 <title>🔒 QNAP NAS 相簿登入</title>
 <style>
   body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#0d1117; color:#e6edf3; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC",sans-serif; padding:20px; }
-  .box { width:100%; max-width:340px; background:#161b22; border:1px solid #2b313a; border-radius:16px; padding:26px 22px; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,.45); }
+  .box { width:100%; max-width:350px; background:#161b22; border:1px solid #2b313a; border-radius:16px; padding:26px 22px; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,.45); }
   h2 { margin:0 0 8px; font-size:20px; }
-  p { margin:0 0 18px; color:#8b949e; font-size:13px; }
-  input { width:100%; padding:12px 14px; border-radius:10px; border:1px solid #30363d; background:#0d1117; color:#fff; font-size:16px; text-align:center; box-sizing:border-box; margin-bottom:12px; }
-  button { width:100%; padding:12px; border-radius:10px; border:none; background:#2f81f7; color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
-  .err { color:#f85149; font-size:13px; margin-top:10px; min-height:18px; }
+  p { margin:0 0 18px; color:#8b949e; font-size:13px; line-height:1.5; }
+  .pw-wrap { position:relative; margin-bottom:12px; }
+  input { width:100%; padding:12px 42px 12px 14px; border-radius:10px; border:1px solid #30363d; background:#0d1117; color:#fff; font-size:16px; text-align:center; box-sizing:border-box; }
+  .eye { position:absolute; right:10px; top:50%; transform:translateY(-50%); background:none; border:none; color:#8b949e; font-size:16px; cursor:pointer; padding:4px; }
+  button.submit { width:100%; padding:12px; border-radius:10px; border:none; background:#2f81f7; color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+  .err { color:#f85149; font-size:13px; margin-top:12px; min-height:18px; }
 </style>
 </head>
 <body>
   <div class="box">
     <h2>📸 QNAP 私人相簿</h2>
-    <p>請輸入存取密碼（登入後手機自動記住 30 天）</p>
+    <p>請輸入相簿登入密碼（登入後手機自動記住 30 天，進入後可隨時自訂密碼）</p>
     <form method="POST" action="/login">
-      <input type="password" name="token" placeholder="輸入存取密碼" autocomplete="current-password" autofocus required>
-      <button type="submit">解鎖進入相簿</button>
+      <div class="pw-wrap">
+        <input id="pw" type="password" name="token" placeholder="輸入登入密碼" autocomplete="current-password" autofocus required>
+        <button type="button" class="eye" onclick="const i=document.getElementById('pw');i.type=i.type==='password'?'text':'password'">👁️</button>
+      </div>
+      <button class="submit" type="submit">解鎖進入相簿</button>
     </form>
     <div class="err">__ERR__</div>
   </div>
@@ -601,16 +1071,44 @@ LOGIN_HTML = r"""<!DOCTYPE html>
 class HubHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
+
     def log_message(self, fmt: str, *args: Any) -> None:
-        # Keep logs concise on NAS
         print(f"[HTTP] {self.address_string()} {fmt % args}", flush=True)
 
-    def _send_json(self, code: int, obj: Any) -> None:
+    def _client_ip(self) -> str:
+        xff = self.headers.get("X-Forwarded-For", "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _is_https(self) -> bool:
+        return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+    def _session_cookie_header(self) -> str:
+        val = auth.create_session_cookie_value(SESSION_TTL_SECONDS)
+        sec = "; Secure" if self._is_https() else ""
+        return f"nas_photo_session={val}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}{sec}"
+
+    def _clear_cookie_headers(self) -> list[str]:
+        sec = "; Secure" if self._is_https() else ""
+        return [
+            f"nas_photo_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{sec}",
+            f"nas_photo_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{sec}",
+        ]
+
+    def _send_json(self, code: int, obj: Any, extra_cookies: list[str] | None = None) -> None:
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        for ck in extra_cookies or []:
+            self.send_header("Set-Cookie", ck)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -622,21 +1120,35 @@ class HubHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _read_json_body(self, max_bytes: int = 1024 * 1024) -> dict[str, Any] | None:
+        length = int(self.headers.get("Content-Length") or "0")
+        raw = self.rfile.read(min(max(length, 0), max_bytes))
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
     def _check_auth(self, qs: dict[str, list[str]]) -> tuple[bool, bool]:
-        """回傳 (是否授權通過, 是否需要設定 Cookie)。"""
-        if not ACCESS_TOKEN:
+        """回傳 (是否授權通過, 是否需要設定簽章 Session Cookie)。"""
+        if not auth.auth_enabled:
             return True, False
         tok_q = (qs.get("token") or [""])[0]
-        if tok_q and hmac.compare_digest(tok_q, ACCESS_TOKEN):
+        if tok_q and auth.verify_api_token(tok_q):
             return True, True
         hdr_tok = self.headers.get("X-Access-Token", "")
-        if hdr_tok and hmac.compare_digest(hdr_tok, ACCESS_TOKEN):
+        if hdr_tok and auth.verify_api_token(hdr_tok):
             return True, False
         cookie_hdr = self.headers.get("Cookie", "")
         if cookie_hdr:
             ck = http.cookies.SimpleCookie()
-            ck.load(cookie_hdr)
-            if "nas_photo_token" in ck and hmac.compare_digest(ck["nas_photo_token"].value, ACCESS_TOKEN):
+            try:
+                ck.load(cookie_hdr)
+            except http.cookies.CookieError:
+                return False, False
+            if "nas_photo_session" in ck and auth.verify_session_cookie(ck["nas_photo_session"].value):
+                return True, False
+            if "nas_photo_token" in ck and auth.verify_legacy_token_cookie(ck["nas_photo_token"].value):
                 return True, False
         return False, False
 
@@ -646,7 +1158,24 @@ class HubHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/health":
-            self._send_json(200, {"ok": True, "indexed": db.count_media(), "line_configured": line_bot.is_configured})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "indexed": db.count_media(),
+                    "line_configured": line_bot.is_configured,
+                    "auth_separated": auth.is_separated,
+                },
+            )
+            return
+
+        if path == "/logout":
+            self.send_response(302)
+            for ck in self._clear_cookie_headers():
+                self.send_header("Set-Cookie", ck)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
 
         # Media endpoints allow either authenticated session OR signed HMAC link (for LINE Flex cards)
@@ -676,7 +1205,7 @@ class HubHandler(BaseHTTPRequestHandler):
         if path == "/":
             if set_cookie:
                 self.send_response(302)
-                self.send_header("Set-Cookie", f"nas_photo_token={ACCESS_TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000")
+                self.send_header("Set-Cookie", self._session_cookie_header())
                 clean_qs = {k: v[0] for k, v in qs.items() if k != "token"}
                 loc = "/?" + urllib.parse.urlencode(clean_qs) if clean_qs else "/"
                 self.send_header("Location", loc)
@@ -689,6 +1218,10 @@ class HubHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+            return
+
+        if path == "/api/auth/status":
+            self._send_json(200, auth.get_status())
             return
 
         if path == "/api/stats":
@@ -706,16 +1239,32 @@ class HubHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/media":
+            mode = (qs.get("mode") or ["random"])[0]
+            now = datetime.now()
+            m_str = (qs.get("month") or [str(now.month)])[0]
+            d_str = (qs.get("day") or [str(now.day)])[0]
+            month_val = int(m_str) if m_str.isdigit() else now.month
+            day_val = int(d_str) if d_str.isdigit() else now.day
+            shuffle_val = (qs.get("shuffle") or ["0"])[0] in ("1", "true", "yes")
             items, total = db.query_media(
-                mode=(qs.get("mode") or ["random"])[0],
+                mode=mode,
                 year=(qs.get("year") or [""])[0],
                 ym=(qs.get("ym") or [""])[0],
                 category=(qs.get("category") or [""])[0],
                 media_kind=(qs.get("media_kind") or [""])[0],
+                q=(qs.get("q") or [""])[0],
+                month=month_val,
+                day=day_val,
+                shuffle=shuffle_val,
                 limit=int((qs.get("limit") or ["36"])[0]),
                 offset=int((qs.get("offset") or ["0"])[0]),
             )
-            self._send_json(200, {"items": items, "total": total})
+            payload: dict[str, Any] = {"items": items, "total": total}
+            if mode == "onthisday":
+                payload["month"] = month_val
+                payload["day"] = day_val
+                payload["years"] = db.get_years_for_month(month_val)
+            self._send_json(200, payload)
             return
 
         if path.startswith("/api/item/"):
@@ -769,29 +1318,67 @@ class HubHandler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(400, {"error": "bad json"})
                 return
-            # Respond 200 immediately; process events in background thread so LINE never times out
-            import threading
             threading.Thread(target=line_bot.handle_webhook, args=(payload,), daemon=True).start()
             self._send_json(200, {"ok": True})
             return
 
         if path == "/login":
+            ip = self._client_ip()
+            allowed, retry_after = auth.check_rate_limit(ip)
             raw_body = self.rfile.read(min(length, 4096)).decode("utf-8", errors="ignore")
+            if not allowed:
+                mins = max(1, (retry_after + 59) // 60)
+                self._send_text(
+                    429,
+                    LOGIN_HTML.replace("__ERR__", f"⏳ 登入嘗試次數過多，請於約 {mins} 分鐘後再試"),
+                    "text/html; charset=utf-8",
+                )
+                return
             form = urllib.parse.parse_qs(raw_body)
             entered = (form.get("token") or [""])[0].strip()
-            if ACCESS_TOKEN and hmac.compare_digest(entered, ACCESS_TOKEN):
+            if auth.verify_web_password(entered):
+                auth.clear_login_failures(ip)
                 self.send_response(302)
-                self.send_header("Set-Cookie", f"nas_photo_token={ACCESS_TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000")
+                self.send_header("Set-Cookie", self._session_cookie_header())
                 self.send_header("Location", "/")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             else:
-                self._send_text(401, LOGIN_HTML.replace("__ERR__", "❌ 密碼錯誤，請再試一次"), "text/html; charset=utf-8")
+                rem = auth.record_login_failure(ip)
+                hint = f"（剩餘 {rem} 次機會）" if rem <= 3 else ""
+                self._send_text(
+                    401,
+                    LOGIN_HTML.replace("__ERR__", f"❌ 密碼錯誤，請再試一次{hint}"),
+                    "text/html; charset=utf-8",
+                )
+            return
+
+        if path == "/api/auth/logout":
+            self._send_json(200, {"ok": True}, extra_cookies=self._clear_cookie_headers())
             return
 
         authed, _ = self._check_auth(qs)
         if not authed:
             self._send_json(401, {"error": "unauthorized"})
+            return
+
+        if path == "/api/auth/password":
+            data = self._read_json_body(4096)
+            if not data:
+                self._send_json(400, {"ok": False, "message": "無效的請求格式"})
+                return
+            ok, msg = auth.set_custom_password(
+                str(data.get("current_password") or ""),
+                str(data.get("new_password") or ""),
+            )
+            if ok:
+                self._send_json(
+                    200,
+                    {"ok": True, "message": msg, "status": auth.get_status()},
+                    extra_cookies=[self._session_cookie_header()],
+                )
+            else:
+                self._send_json(400, {"ok": False, "message": msg})
             return
 
         if path in ("/api/upload", "/api/auto-sync"):
@@ -803,7 +1390,6 @@ class HubHandler(BaseHTTPRequestHandler):
             stamp = time.strftime("%Y%m%d_%H%M%S")
             tmp_raw = up_dir / f"tmp_{stamp}_{int(time.time()*1000)%10000}.bin"
 
-            # Stream body to disk (never buffers big 4K videos in 1GB RAM!)
             remaining = length
             first_chunk = b""
             with tmp_raw.open("wb") as out:
@@ -816,7 +1402,6 @@ class HubHandler(BaseHTTPRequestHandler):
                     out.write(chunk)
                     remaining -= len(chunk)
 
-            # Determine safe final filename + accurate extension
             if raw_name:
                 safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", Path(raw_name).name)
                 if "." not in safe_name:
@@ -878,6 +1463,36 @@ class HubHandler(BaseHTTPRequestHandler):
         if path == "/api/backup/trigger":
             res = backup_engine.scan_inbox(min_age_seconds=3, source="web_trigger")
             self._send_json(200, res)
+            return
+
+        if path == "/api/batch":
+            data = self._read_json_body(65536)
+            if not data or not isinstance(data.get("ids"), list):
+                self._send_json(400, {"ok": False, "error": "請提供 action 與 ids 清單"})
+                return
+            res = batch_media_action(str(data.get("action") or ""), data["ids"])
+            self._send_json(200 if res.get("ok") else 400, res)
+            return
+
+        if path == "/api/trash/purge":
+            data = self._read_json_body(65536) or {}
+            if data.get("all") is True:
+                res = purge_all_trashed(None)
+            elif isinstance(data.get("ids"), list):
+                res = purge_all_trashed(data["ids"])
+            else:
+                self._send_json(400, {"ok": False, "error": "請明確指定 all: true 或 ids 清單"})
+                return
+            self._send_json(200, res)
+            return
+
+        if path.startswith("/api/purge/"):
+            mid_s = path.split("/")[-1]
+            if not mid_s.isdigit():
+                self._send_json(400, {"ok": False, "message": "無效的 ID"})
+                return
+            ok, freed, msg = purge_media(int(mid_s))
+            self._send_json(200 if ok else 400, {"ok": ok, "freed_bytes": freed, "freed_human": fmt_size(freed), "message": msg})
             return
 
         if path.startswith("/api/favorite/"):
@@ -976,7 +1591,7 @@ class HubHandler(BaseHTTPRequestHandler):
 def main() -> None:
     print(f"🚀 Starting NAS Photo Review & LINE Hub on port {PORT}...", flush=True)
     if db.count_media() == 0:
-        print("📚 Indexing existing 114,189 photos/videos from manifest.csv...", flush=True)
+        print("📚 Indexing existing photos/videos from manifest.csv...", flush=True)
         t0 = time.time()
         res = db.bootstrap_from_manifest()
         print(f"✅ Indexed {res['imported']:,} items in {time.time()-t0:.1f}s!", flush=True)
@@ -985,6 +1600,7 @@ def main() -> None:
 
     backup_engine.start_background()
     print(f"📥 Auto-backup watcher started (every {AUTO_BACKUP_INTERVAL}s on {INBOX_DIR})", flush=True)
+    print(f"🔒 Auth mode: {auth.password_source} (separated={auth.is_separated})", flush=True)
     print(f"💬 LINE Bot configured: {line_bot.is_configured}", flush=True)
 
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), HubHandler)
