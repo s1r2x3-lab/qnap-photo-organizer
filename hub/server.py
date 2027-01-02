@@ -774,6 +774,25 @@ class HubHandler(BaseHTTPRequestHandler):
             self._send_json(200, res)
             return
 
+        if path == "/api/auto-sync/test":
+            if role != "admin":
+                self._send_json(403, {"ok": False, "error": "僅限管理員測試"})
+                return
+            inbox_ok = INBOX_DIR.is_dir() and os.access(INBOX_DIR, os.W_OK)
+            disk = shutil.disk_usage(PHOTO_ROOT)
+            self._send_json(
+                200,
+                {
+                    "ok": bool(inbox_ok),
+                    "inbox_writable": inbox_ok,
+                    "inbox_pending": backup_engine.count_inbox_pending(),
+                    "disk_free_human": fmt_size(disk.free),
+                    "line_configured": line_bot.is_configured,
+                    "watcher_alive": bool(backup_engine._thread and backup_engine._thread.is_alive()),
+                },
+            )
+            return
+
         if path == "/api/batch":
             data = self._read_json_body(65536)
             if not data or not isinstance(data.get("ids"), list):

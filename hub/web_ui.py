@@ -1342,26 +1342,46 @@ async function renderBackupPanel(){
       </form>
     </div>
 
-    <div class="sec-title">☁️ iPhone 自動備份與 LINE 狀態</div>
+    <div class="sec-title">📱 iPhone 定期自動備份 1 分鐘設定精靈</div>
     <div class="gh-card">
-      <div class="kv"><span>LINE 小幫手連線</span><b style="color:${d.line_configured?'var(--forest)':'var(--honey)'}">${d.line_configured ? '✅ 已連線啟用' : '⏳ 尚未設定'}</b></div>
-      <div class="kv"><span>待歸檔新照片</span><b>${d.inbox_pending} 檔（每 ${Math.round(d.interval_seconds/60)} 分鐘自動整理）</b></div>
+      <div class="kv"><span>LINE 結報推播</span><b style="color:${d.line_configured?'var(--forest)':'var(--honey)'}">${d.line_configured ? '✅ 已連線就緒' : '⏳ 尚未設定'}</b></div>
+      <div class="kv"><span>背景收件匣（Qfile Pro）</span><b>${d.inbox_pending} 檔待歸檔（每 ${Math.round(d.interval_seconds/60)} 分鐘自動整理）</b></div>
+
+      <div style="margin:12px 0;padding:14px;background:var(--meadow);border-radius:16px;font-size:13.5px;line-height:1.65;color:var(--ink);">
+        <div style="font-weight:800;color:var(--forest-deep);margin-bottom:6px;">🌟 方案 1：iPhone 內建「捷徑」每天充電全自動備份（免裝 App）</div>
+        <div><b>1.</b> 點下方打開捷徑 → 底部「自動化」→「＋」→ 選「充電器已連接」或「每天 23:30」→ 勾選<b>「立即執行」</b>→「新增空白自動化」。</div>
+        <div><b>2.</b> 加入動作<b>「尋找相片」</b>（過濾：拍攝日期在最近 <b>3 天內</b>）→ 加入<b>「重複執行每一項目」</b>。</div>
+        <div><b>3.</b> 加入<b>「取得 URL 的內容」</b>拖進迴圈內 → 貼上「自動備份網址」→ 方法選 <b>POST</b> → 要求內文選 <b>檔案 → 重複項目</b>。</div>
+        <div><b>4.</b> 在「結束重複」下方再加<b>「取得 URL 的內容」</b>→ 貼上「完成通知網址」→ 方法選 <b>POST</b>（跑完 LINE 通知你）。</div>
+        <div style="font-size:12px;color:var(--ink-2);margin-top:6px;">💡 記得到 iPhone「設定 → App → 捷徑 → 進階」開啟<b>允許分享大量資料</b>。</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <a class="pill-btn pill-forest" href="shortcuts://">📱 直接打開 iPhone 捷徑 App</a>
+          <button class="pill-btn pill-teal" onclick="testAutoSync()">🧪 測試 NAS 備份通道</button>
+        </div>
+      </div>
+
       <div class="kv" style="flex-direction:column;align-items:stretch;gap:6px;">
-        <span style="color:var(--ink-2);font-weight:600;">🔗 iPhone 捷徑自動備份網址（POST 檔案）</span>
+        <span style="color:var(--ink-2);font-weight:700;">① 自動備份網址（放進迴圈內，POST 檔案）</span>
         <div style="display:flex;gap:6px;">
           <input class="gh-input" readonly value="${escHtml(d.auto_sync_url)}" style="font-size:12px;padding:8px 10px;color:var(--teal);">
           <button class="pill-btn pill-teal" onclick="copyText('${escHtml(d.auto_sync_url)}')">複製</button>
         </div>
       </div>
       <div class="kv" style="flex-direction:column;align-items:stretch;gap:6px;">
-        <span style="color:var(--ink-2);font-weight:600;">🔔 完成通知網址（POST 觸發 LINE 結報）</span>
+        <span style="color:var(--ink-2);font-weight:700;">② 完成通知網址（放在結束重複下方，POST）</span>
         <div style="display:flex;gap:6px;">
           <input class="gh-input" readonly value="${escHtml(d.auto_sync_finish_url)}" style="font-size:12px;padding:8px 10px;color:var(--forest);">
           <button class="pill-btn pill-forest" onclick="copyText('${escHtml(d.auto_sync_finish_url)}')">複製</button>
         </div>
       </div>
-      <div style="margin-top:12px;">
-        <button class="pill-btn pill-forest" onclick="triggerBackup()">☁️ 幫我把新照片立即歸檔</button>
+
+      <div style="margin:12px 0 8px;padding:12px 14px;background:var(--parchment);border-radius:14px;font-size:13px;line-height:1.6;">
+        <b>📦 方案 2（首次搬運數千張舊照）：Qfile Pro 背景上傳</b><br>
+        在 Qfile Pro「自動上傳」將目標資料夾設為 <code>/Multimedia/Mobile_Inbox</code>，NAS 每 10 分鐘自動去重歸檔並通知 LINE。
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="pill-btn" style="padding:6px 12px;font-size:12.5px;" onclick="copyText('/Multimedia/Mobile_Inbox')">📋 複製收件匣路徑</button>
+          <button class="pill-btn pill-forest" style="padding:6px 12px;font-size:12.5px;" onclick="triggerBackup()">☁️ 立即掃描歸檔收件匣</button>
+        </div>
       </div>
     </div>
 
@@ -1399,6 +1419,15 @@ async function submitPasswordChange(ev){
 function copyText(txt){
   if(navigator.clipboard) navigator.clipboard.writeText(txt).then(()=>toast('✅ 已複製到剪貼簿'));
   else prompt('請手動複製：', txt);
+}
+async function testAutoSync(){
+  toast('🧪 正在檢測 NAS 備份與 LINE 推播通道...');
+  const r = await api('/api/auto-sync/test', {method:'POST'});
+  if(r.ok){
+    toast(`✅ 備份通道正常！剩餘 ${r.disk_free_human} · 背景巡邏${r.watcher_alive?'運行中':'待機'} · LINE ${r.line_configured?'已連線':'未設'}`);
+  } else {
+    toast('⚠️ 收件匣權限異常，請檢查 NAS 設定');
+  }
 }
 async function triggerBackup(){
   toast('☁️ 正在掃描新照片並自動去重歸檔...');
